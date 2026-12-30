@@ -3,12 +3,13 @@ set -euo pipefail
 
 # Build the release installer package for the typeret input method.
 # The package installs TyperetInputMethod.app into /Library/Input Methods for
-# all users, presents localized Japanese/English welcome and completion screens
-# with minimal clicks, refreshes LaunchServices metadata, restarts an existing
-# system-installed IME on upgrade, and automatically registers/enables the
-# typeret Japanese input source via Carbon TIS APIs inside the console user's
-# GUI session (never editing com.apple.HIToolbox, killing TextInputMenuAgent or
-# imklaunchagent, or touching TCC state).
+# all users (Apple Silicon, macOS 14.0+), presents Japanese welcome and
+# completion screens with minimal clicks, refreshes LaunchServices and the
+# system IntlDataCache via root Carbon TIS so typeret appears in Keyboard
+# Settings immediately without logout, restarts an existing system-installed
+# IME on upgrade, and launches the guided onboarding window on interactive
+# first-time installs (never editing com.apple.HIToolbox, killing
+# TextInputMenuAgent/imklaunchagent, or touching TCC state).
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_SOURCE="${TYPERET_IME_BUILD_DIR:-/tmp/typeret-input-method-build}/TyperetInputMethod.app"
@@ -30,10 +31,8 @@ fi
 
 for required_resource in \
   "$INSTALLER_RESOURCES_DIR/background.png" \
-  "$INSTALLER_RESOURCES_DIR/ja.lproj/welcome.html" \
-  "$INSTALLER_RESOURCES_DIR/ja.lproj/conclusion.html" \
-  "$INSTALLER_RESOURCES_DIR/en.lproj/welcome.html" \
-  "$INSTALLER_RESOURCES_DIR/en.lproj/conclusion.html"
+  "$INSTALLER_RESOURCES_DIR/welcome.html" \
+  "$INSTALLER_RESOURCES_DIR/conclusion.html"
 do
   if [ ! -f "$required_resource" ]; then
     echo "Required installer UI resource is missing: $required_resource" >&2
@@ -60,6 +59,24 @@ if /usr/libexec/PlistBuddy -c 'Print :TyperetDevelopmentBuild' "$APP_SOURCE/Cont
   echo "Rebuild with TYPERET_DEV_BUILD=0 or run without TYPERET_PKG_SKIP_BUILD=1." >&2
   exit 2
 fi
+
+APP_EXEC_SOURCE="$APP_SOURCE/Contents/MacOS/TyperetInputMethod"
+if [ ! -x "$APP_EXEC_SOURCE" ]; then
+  echo "typeret executable is missing: $APP_EXEC_SOURCE" >&2
+  exit 2
+fi
+for required_flag in \
+  "--refresh-system-input-sources" \
+  "--register-input-source" \
+  "--check-input-source-enabled" \
+  "--onboarding"
+do
+  if ! LC_ALL=C grep -aFq -- "$required_flag" "$APP_EXEC_SOURCE"; then
+    echo "Refusing to package stale TyperetInputMethod binary missing required CLI flag: $required_flag" >&2
+    echo "Rebuild without TYPERET_PKG_SKIP_BUILD=1." >&2
+    exit 2
+  fi
+done
 
 verify_notarizable_app() {
   local app="$1"
@@ -188,6 +205,11 @@ if [ -x "$LSREGISTER" ]; then
   "$LSREGISTER" -f "$APP_DEST" >/dev/null 2>&1 || true
 fi
 
+# Refresh the system-wide IntlDataCache as root via official Carbon TIS APIs so
+# sandboxed System Settings (KeyboardSettings.appex) lists typeret immediately
+# under Keyboard -> Input Sources without requiring logout/relogin.
+"$APP_EXEC" --refresh-system-input-sources || true
+
 CONSOLE_USER="$(/usr/bin/stat -f %Su /dev/console 2>/dev/null || true)"
 CONSOLE_UID=''
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != 'root' ] && [ "$CONSOLE_USER" != 'loginwindow' ]; then
@@ -210,14 +232,33 @@ if [ -n "$CONSOLE_UID" ]; then
     fi
   fi
 
-  # Stop only processes launched from the system-installed /Library bundle
-  # (never touching any developer bundle under ~/Library/Input Methods).
+  # Enumerate only the system-installed IME server processes (excluding
+  # --onboarding windows and short-lived CLI helper invocations).
+  list_system_ime_pids() {
+    /bin/ps -u "$CONSOLE_UID" -o pid=,command= 2>/dev/null | /usr/bin/awk -v exec_path="$APP_EXEC" '
+      {
+        pid = $1
+        cmd = $0
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
+        if (cmd == exec_path || (index(cmd, exec_path " ") == 1 && cmd !~ /(^| )--(onboarding|register-input-source|check-input-source-enabled|refresh-system-input-sources)( |$)/)) {
+          print pid
+        }
+      }
+    ' || true
+  }
+
+  WAS_RUNNING=0
+  if [ -n "$(list_system_ime_pids)" ]; then
+    WAS_RUNNING=1
+  fi
+
+  # Stop all processes launched from the system-installed /Library bundle
+  # (IME server, boundary splitter sidecar, and any old onboarding window),
+  # never touching any developer bundle under ~/Library/Input Methods.
   # Track exact old PIDs so an immediate macOS IMK respawn with a new PID is
   # neither killed nor misdetected as a stuck old process.
-  WAS_RUNNING=0
   OLD_PIDS="$(/usr/bin/pgrep -u "$CONSOLE_UID" -f "$PROC_PATTERN" 2>/dev/null || true)"
   if [ -n "$OLD_PIDS" ]; then
-    WAS_RUNNING=1
     for old_pid in $OLD_PIDS; do
       /bin/kill -KILL "$old_pid" >/dev/null 2>&1 || true
     done
@@ -273,8 +314,8 @@ if [ -n "$CONSOLE_UID" ]; then
 
     if [ "$ENABLED_AFTER" = '1' ] || [ "$WAS_RUNNING" = '1' ]; then
       # Avoid launching a duplicate instance if macOS already respawned the
-      # system-installed IME after the old process exited.
-      if ! /usr/bin/pgrep -u "$CONSOLE_UID" -f "$PROC_PATTERN" >/dev/null 2>&1; then
+      # system-installed IME server after the old process exited.
+      if [ -z "$(list_system_ime_pids)" ]; then
         if ! /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -Hu "$CONSOLE_USER" \
           /usr/bin/open -g "$APP_DEST"; then
           if [ "$WAS_RUNNING" = '1' ]; then
@@ -286,25 +327,26 @@ if [ -n "$CONSOLE_UID" ]; then
       if [ "$WAS_RUNNING" = '1' ]; then
         i=0
         while [ "$i" -lt 50 ]; do
-          if /usr/bin/pgrep -u "$CONSOLE_UID" -f "$PROC_PATTERN" >/dev/null 2>&1; then
+          if [ -n "$(list_system_ime_pids)" ]; then
             break
           fi
           /bin/sleep 0.1
           i=$((i + 1))
         done
-        if ! /usr/bin/pgrep -u "$CONSOLE_UID" -f "$PROC_PATTERN" >/dev/null 2>&1; then
+        if [ -z "$(list_system_ime_pids)" ]; then
           echo "typeret postinstall: upgraded TyperetInputMethod did not come back up: $APP_DEST" >&2
           exit 1
         fi
       fi
     fi
 
-    # If macOS blocks programmatic TIS enablement during an interactive GUI
-    # install, open Keyboard Settings in the background so it is ready right
-    # behind Installer's completion screen.
-    if [ "$ENABLED_AFTER" != '1' ] && [ "${COMMAND_LINE_INSTALL:-}" != '1' ]; then
+    # Launch the guided onboarding window on interactive GUI installs when this
+    # is a fresh installation or typeret Japanese is not yet enabled, so users
+    # can finish input-source setup, drag-and-drop Accessibility permission, and
+    # try typing in one place.
+    if [ "${COMMAND_LINE_INSTALL:-}" != '1' ] && { [ "$FRESH_INSTALL" = '1' ] || [ "$ENABLED_AFTER" != '1' ]; }; then
       /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -Hu "$CONSOLE_USER" \
-        /usr/bin/open -g 'x-apple.systempreferences:com.apple.Keyboard-Settings.extension' >/dev/null 2>&1 || true
+        /usr/bin/open -n "$APP_DEST" --args --onboarding >/dev/null 2>&1 || true
     fi
   fi
 fi

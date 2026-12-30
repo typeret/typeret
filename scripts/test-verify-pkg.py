@@ -47,10 +47,9 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
         encoding="utf-8",
     )
     res_dir = expanded / "Resources"
-    for lang in ("ja.lproj", "en.lproj"):
-        (res_dir / lang).mkdir(parents=True, exist_ok=True)
-        (res_dir / lang / "welcome.html").write_text("<html><body>typeret welcome</body></html>", encoding="utf-8")
-        (res_dir / lang / "conclusion.html").write_text("<html><body>typeret ready</body></html>", encoding="utf-8")
+    res_dir.mkdir(parents=True, exist_ok=True)
+    (res_dir / "welcome.html").write_text('<html lang="ja"><body>typeret ようこそ</body></html>', encoding="utf-8")
+    (res_dir / "conclusion.html").write_text('<html lang="ja"><body>typeret 完了</body></html>', encoding="utf-8")
     (res_dir / "background.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
 
     (expanded / "component.pkg/PackageInfo").write_text(
@@ -78,8 +77,10 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
         'APP_DEST="/Library/Input Methods/TyperetInputMethod.app"\n'
         '/usr/bin/codesign --verify --deep --strict "$APP_DEST"\n'
         '"$LSREGISTER" -f "$APP_DEST"\n'
+        '"$APP_DEST/Contents/MacOS/TyperetInputMethod" --refresh-system-input-sources\n'
         '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --register-input-source\n'
-        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --check-input-source-enabled\n',
+        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --check-input-source-enabled\n'
+        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user /usr/bin/open -n "$APP_DEST" --args --onboarding\n',
         encoding="utf-8",
     )
     postinstall.chmod(0o755)
@@ -89,7 +90,13 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
     (app / "Contents/Resources").mkdir(parents=True)
     for name in ("TyperetInputMethod", "typeret-boundary-splitter"):
         p = app / "Contents/MacOS" / name
-        p.write_bytes(b"#!/bin/sh\nexit 0\n")
+        if name == "TyperetInputMethod":
+            p.write_bytes(
+                b"#!/bin/sh\n# --refresh-system-input-sources --register-input-source "
+                b"--check-input-source-enabled --onboarding\nexit 0\n"
+            )
+        else:
+            p.write_bytes(b"#!/bin/sh\nexit 0\n")
         p.chmod(0o755)
     (app / "Contents/MacOS/mlx.metallib").write_bytes(b"metal")
     for name in ("AppIcon.icns", "typeret-menubar.tiff"):
@@ -309,8 +316,15 @@ class VerifyPackageTests(unittest.TestCase):
         self.make_variant(root_level_allowed_os)
         self.assert_fails("nested inside <volume-check>")
 
-        self.make_variant(lambda d: (d / "Resources/ja.lproj/conclusion.html").unlink())
-        self.assert_fails("missing Resources/ja.lproj/conclusion.html")
+        self.make_variant(lambda d: (d / "Resources/conclusion.html").unlink())
+        self.assert_fails("missing Resources/conclusion.html")
+
+        def add_en_lproj(d: Path):
+            (d / "Resources/en.lproj").mkdir(parents=True)
+            (d / "Resources/en.lproj/welcome.html").write_text('<html lang="en"><body>typeret</body></html>', encoding="utf-8")
+
+        self.make_variant(add_en_lproj)
+        self.assert_fails("Japanese-only")
 
         self.make_variant(lambda d: (d / "Resources/background.png").write_bytes(b"NOTPNG"))
         self.assert_fails("not a valid PNG")
@@ -413,6 +427,11 @@ class VerifyPackageTests(unittest.TestCase):
 
         self.make_variant(lambda d: (app(d) / "Contents/MacOS/TyperetInputMethod").unlink())
         self.assert_fails("missing Contents/MacOS/TyperetInputMethod")
+
+        self.make_variant(
+            lambda d: (app(d) / "Contents/MacOS/TyperetInputMethod").write_bytes(b"#!/bin/sh\nexit 0\n")
+        )
+        self.assert_fails("missing required CLI flag: --refresh-system-input-sources")
 
         self.make_variant(lambda d: (app(d) / "Contents/MacOS/typeret-boundary-splitter").unlink())
         self.assert_fails("missing Contents/MacOS/typeret-boundary-splitter")

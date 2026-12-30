@@ -3,11 +3,19 @@ import Foundation
 public enum TyperetInputSourceCLICommand: Equatable, Sendable {
     case register(TyperetInputSourceRegistrationOptions)
     case checkEnabled
+    case refreshSystemCache
+    case onboarding
 
-    /// Parses process arguments for the built-in input-source CLI modes.
+    /// Parses process arguments for the built-in CLI and onboarding modes.
     /// Returns `nil` when normal IMK server startup should proceed.
     public static func parse(arguments: [String]) -> TyperetInputSourceCLICommand? {
         let args = Array(arguments.dropFirst())
+        if args.contains("--onboarding") {
+            return .onboarding
+        }
+        if args.contains("--refresh-system-input-sources") {
+            return .refreshSystemCache
+        }
         if args.contains("--check-input-source-enabled") {
             return .checkEnabled
         }
@@ -124,6 +132,20 @@ public struct TyperetInputSourceCheckReport: Equatable, Sendable {
     }
 }
 
+public struct TyperetSystemCacheRefreshReport: Equatable, Sendable {
+    public var registerStatus: Int32
+    public var japaneseDiscovered: Bool
+
+    public init(registerStatus: Int32, japaneseDiscovered: Bool) {
+        self.registerStatus = registerStatus
+        self.japaneseDiscovered = japaneseDiscovered
+    }
+
+    public var logLine: String {
+        "typeret system-cache-refresh: register_status=\(registerStatus) japanese_discovered=\(japaneseDiscovered)"
+    }
+}
+
 public protocol TyperetTISRegistrationBackend {
     func isSourceEnabled(id: String) -> Bool
     func isSourceInstalled(id: String) -> Bool
@@ -137,6 +159,34 @@ public enum TyperetInputSourceRegistrarCore {
     public static let bundleID = "app.typeret.inputmethod.typeret"
     public static let japaneseInputSourceID = "app.typeret.inputmethod.typeret.Japanese"
     public static let romanInputSourceID = "app.typeret.inputmethod.typeret.Roman"
+
+    /// Registers the bundle and enumerates installed sources so macOS updates
+    /// `/System/Library/Caches/com.apple.IntlDataCache.le(.kbdx)` when run as
+    /// root during package postinstall, making `typeret` appear immediately in
+    /// System Settings → Keyboard → Input Sources without requiring logout.
+    public static func refreshSystemCache(
+        bundleURL: URL,
+        backend: TyperetTISRegistrationBackend,
+        discoveryAttempts: Int = 10,
+        discoveryIntervalMs: Int = 100
+    ) -> TyperetSystemCacheRefreshReport {
+        let registerStatus = backend.registerInputSource(bundleURL: bundleURL)
+        var discovered = false
+        let maxAttempts = max(1, discoveryAttempts)
+        for attempt in 0..<maxAttempts {
+            if backend.isSourceInstalled(id: japaneseInputSourceID) {
+                discovered = true
+                break
+            }
+            if attempt + 1 < maxAttempts {
+                backend.sleep(milliseconds: discoveryIntervalMs)
+            }
+        }
+        return TyperetSystemCacheRefreshReport(
+            registerStatus: registerStatus,
+            japaneseDiscovered: discovered
+        )
+    }
 
     /// Checks enabled status using only enabled-source queries (never calling
     /// `includeAllInstalled: true`) so macOS's in-process TIS cache cannot cause

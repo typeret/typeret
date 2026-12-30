@@ -562,6 +562,16 @@ final class TyperetInputController: IMKInputController {
         )
         dictionaryItem.target = self
         menu.addItem(dictionaryItem)
+
+        menu.addItem(.separator())
+
+        let onboardingItem = NSMenuItem(
+            title: "セットアップガイド…",
+            action: #selector(openOnboarding(_:)),
+            keyEquivalent: ""
+        )
+        onboardingItem.target = self
+        menu.addItem(onboardingItem)
         return menu
     }
 
@@ -577,6 +587,13 @@ final class TyperetInputController: IMKInputController {
             settingsWindowController = TyperetSettingsWindowController()
         }
         settingsWindowController?.showWindow(sender, selecting: .userDictionary)
+    }
+
+    @objc private func openOnboarding(_ sender: Any?) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.arguments = ["--onboarding"]
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
     }
 
     private func handleInput(

@@ -8,17 +8,34 @@ if let exitCode = TyperetInputSourceCLI.handleIfRequested() {
 }
 
 private let fallbackBundleID = "app.typeret.inputmethod.typeret"
+private let onboardingMode = TyperetInputSourceCLI.isOnboardingRequested()
 
 let application = NSApplication.shared
-let delegate = TyperetApplicationDelegate()
+let delegate = TyperetApplicationDelegate(onboardingMode: onboardingMode)
 application.delegate = delegate
-application.setActivationPolicy(.accessory)
+application.setActivationPolicy(onboardingMode ? .regular : .accessory)
 application.run()
 
 final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
+    private let onboardingMode: Bool
     private var server: IMKServer?
+    private var onboardingController: TyperetOnboardingWindowController?
+
+    init(onboardingMode: Bool) {
+        self.onboardingMode = onboardingMode
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if onboardingMode {
+            Task { @MainActor in
+                let controller = TyperetOnboardingWindowController(terminateOnClose: true)
+                self.onboardingController = controller
+                controller.showAndActivate()
+            }
+            return
+        }
+
         let bundleIdentifier = Bundle.main.bundleIdentifier ?? fallbackBundleID
         let connectionName = Bundle.main.infoDictionary?["InputMethodConnectionName"] as? String
         server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
@@ -47,6 +64,8 @@ final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        TyperetBoundarySplitterClient.shared.stop()
+        if !onboardingMode {
+            TyperetBoundarySplitterClient.shared.stop()
+        }
     }
 }

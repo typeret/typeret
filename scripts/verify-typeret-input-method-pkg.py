@@ -23,9 +23,11 @@ REQUIRED_POSTINSTALL = (
     "lsregister",
     "/Library/Input Methods/TyperetInputMethod.app",
     "codesign --verify --deep --strict",
+    "--refresh-system-input-sources",
     "launchctl asuser",
     "--register-input-source",
     "--check-input-source-enabled",
+    "--onboarding",
 )
 FORBIDDEN_POSTINSTALL = (
     "TISSelectInputSource",
@@ -37,10 +39,8 @@ FORBIDDEN_POSTINSTALL = (
 )
 REQUIRED_INSTALLER_RESOURCES = (
     "background.png",
-    "ja.lproj/welcome.html",
-    "ja.lproj/conclusion.html",
-    "en.lproj/welcome.html",
-    "en.lproj/conclusion.html",
+    "welcome.html",
+    "conclusion.html",
 )
 
 
@@ -149,6 +149,8 @@ def verify_distribution(expanded: Path, expected_version: str) -> None:
         fail("Distribution pkg-ref must declare a positive installKBytes size")
 
     resources_dir = expanded / "Resources"
+    if (resources_dir / "en.lproj").exists():
+        fail("Installer resources must stay Japanese-only (unexpected Resources/en.lproj)")
     for rel_path in REQUIRED_INSTALLER_RESOURCES:
         resource_file = resources_dir / rel_path
         if not resource_file.is_file():
@@ -160,6 +162,8 @@ def verify_distribution(expanded: Path, expected_version: str) -> None:
             html_text = resource_file.read_text(encoding="utf-8")
             if "<html" not in html_text.lower() or "typeret" not in html_text.lower():
                 fail(f"Installer HTML resource is invalid or empty: Resources/{rel_path}")
+            if 'lang="ja"' not in html_text:
+                fail(f"Installer HTML resource must be Japanese (lang=\"ja\"): Resources/{rel_path}")
 
 
 def main() -> None:
@@ -258,6 +262,18 @@ def main() -> None:
         executable = app_path / "Contents/MacOS/TyperetInputMethod"
         if not executable.is_file():
             fail("Payload app is missing Contents/MacOS/TyperetInputMethod")
+        executable_bytes = executable.read_bytes()
+        for required_flag in (
+            b"--refresh-system-input-sources",
+            b"--register-input-source",
+            b"--check-input-source-enabled",
+            b"--onboarding",
+        ):
+            if required_flag not in executable_bytes:
+                fail(
+                    "Payload TyperetInputMethod binary is missing required CLI flag: "
+                    f"{required_flag.decode('ascii')}"
+                )
         for helper_name in ("typeret-boundary-splitter",):
             helper = app_path / "Contents/MacOS" / helper_name
             if not helper.is_file():

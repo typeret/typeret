@@ -56,15 +56,25 @@ private struct SystemTISRegistrationBackend: TyperetTISRegistrationBackend {
 }
 
 enum TyperetInputSourceCLI {
-    /// Handles `--register-input-source` and `--check-input-source-enabled`
-    /// before AppKit / IMKServer starts.
-    /// Returns the process exit code when handled, or `nil` for normal IME launch.
+    /// Handles headless input-source CLI modes before AppKit / IMKServer starts.
+    /// Returns the process exit code when handled, or `nil` when AppKit should run
+    /// (either normal IME server launch or `--onboarding`).
     static func handleIfRequested(arguments: [String] = CommandLine.arguments) -> Int32? {
         guard let command = TyperetInputSourceCLICommand.parse(arguments: arguments) else {
             return nil
         }
         let backend = SystemTISRegistrationBackend()
         switch command {
+        case .onboarding:
+            return nil
+        case .refreshSystemCache:
+            let report = TyperetInputSourceRegistrarCore.refreshSystemCache(
+                bundleURL: Bundle.main.bundleURL,
+                backend: backend
+            )
+            print(report.logLine)
+            fflush(stdout)
+            return report.japaneseDiscovered ? 0 : 1
         case .checkEnabled:
             let report = TyperetInputSourceRegistrarCore.checkEnabled(backend: backend)
             print(report.logLine)
@@ -80,5 +90,9 @@ enum TyperetInputSourceCLI {
             fflush(stdout)
             return report.outcome.isSuccess ? 0 : 1
         }
+    }
+
+    static func isOnboardingRequested(arguments: [String] = CommandLine.arguments) -> Bool {
+        TyperetInputSourceCLICommand.parse(arguments: arguments) == .onboarding
     }
 }

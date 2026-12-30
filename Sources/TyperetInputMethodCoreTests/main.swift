@@ -3289,10 +3289,20 @@ private final class FakeTISBackend: TyperetTISRegistrationBackend {
     }
 }
 
-try run("input source CLI argument parser recognizes register, reactivate, and check flags") {
+try run("input source CLI argument parser recognizes register, reactivate, check, refresh, and onboarding flags") {
     try expect(
         TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod"]) == nil,
         "normal launch must not trigger CLI registration"
+    )
+    try expect(
+        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--onboarding"])
+            == .onboarding,
+        "--onboarding must parse as onboarding"
+    )
+    try expect(
+        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--refresh-system-input-sources"])
+            == .refreshSystemCache,
+        "--refresh-system-input-sources must parse as refreshSystemCache"
     )
     try expect(
         TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--check-input-source-enabled"])
@@ -3312,6 +3322,25 @@ try run("input source CLI argument parser recognizes register, reactivate, and c
         ]) == TyperetInputSourceRegistrationOptions(reactivate: true),
         "--reactivate-input-source must set reactivate=true"
     )
+}
+
+try run("input source refreshSystemCache registers bundle and enumerates installed Japanese source") {
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let backend = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID]
+    )
+    backend.installedAppearsOnAttempt = 2
+    let report = TyperetInputSourceRegistrarCore.refreshSystemCache(
+        bundleURL: appURL,
+        backend: backend,
+        discoveryAttempts: 3,
+        discoveryIntervalMs: 1
+    )
+    try expect(report.registerStatus == 0, "refreshSystemCache must register bundle URL")
+    try expect(report.japaneseDiscovered, "refreshSystemCache must discover installed Japanese source")
+    try expect(backend.registerCalls == [appURL], "refreshSystemCache must pass bundleURL to TISRegisterInputSource")
+    try expect(backend.enableCalls.isEmpty, "refreshSystemCache must not call TISEnableInputSource")
 }
 
 try run("input source checkEnabled requires Japanese enabled and Roman disabled without touching installed cache") {
