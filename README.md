@@ -19,7 +19,7 @@ macOS native Japanese Input Method (`TyperetInputMethod.app`) powered by InputMe
 ## Requirements
 
 - macOS 14+ (Apple Silicon recommended for MLX boundary splitter)
-- Xcode / Swift 6.1+ toolchain (with Metal Toolchain for `swift-boundary-splitter`)
+- Xcode / Swift 6.2+ toolchain (with Metal Toolchain for `swift-boundary-splitter`)
 - Python 3.10+ (for verification and packaging scripts)
 - [`just`](https://github.com/casey/just) (optional task runner)
 
