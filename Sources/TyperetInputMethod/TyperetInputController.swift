@@ -2240,7 +2240,7 @@ final class TyperetInputController: IMKInputController {
         if let slowClient {
             return slowClient.configuration.screenTermsEnabled
         }
-        return (try? TyperetFTConfiguration.load().screenTermsEnabled) ?? true
+        return (try? TyperetFTConfiguration.load().screenTermsEnabled) ?? false
     }
 
     private func currentScreenTermsDebugLogSetting() -> Bool {

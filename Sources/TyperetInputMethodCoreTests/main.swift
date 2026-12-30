@@ -2867,20 +2867,25 @@ try run("FT configuration loads and saves screen_terms.enabled and debug_log wit
     let configURL = dir.appendingPathComponent("config.json")
 
     let defaultCfg = try TyperetFTConfiguration.load(configURL: configURL)
-    try expect(defaultCfg.screenTermsEnabled == true, "screenTermsEnabled must default to true")
+    try expect(defaultCfg.screenTermsEnabled == false, "screenTermsEnabled must default to false")
     try expect(defaultCfg.screenTermsDebugLog == false, "screenTermsDebugLog must default to false")
 
-    let disabledCfg = TyperetFTConfiguration(screenTermsEnabled: false, screenTermsDebugLog: true)
-    try disabledCfg.save(configURL: configURL)
-    let loadedFalse = try TyperetFTConfiguration.load(configURL: configURL)
-    try expect(loadedFalse.screenTermsEnabled == false, "screen_terms.enabled false must round-trip")
-    try expect(loadedFalse.screenTermsDebugLog == true, "screen_terms.debug_log true must round-trip")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data(#"{"schema_version":1,"context":{"enabled":true}}"#.utf8).write(to: configURL)
+    let omittedCfg = try TyperetFTConfiguration.load(configURL: configURL)
+    try expect(omittedCfg.screenTermsEnabled == false, "missing screen_terms key must default to false")
 
-    let enabledCfg = TyperetFTConfiguration(screenTermsEnabled: true, screenTermsDebugLog: false)
+    let enabledCfg = TyperetFTConfiguration(screenTermsEnabled: true, screenTermsDebugLog: true)
     try enabledCfg.save(configURL: configURL)
     let loadedTrue = try TyperetFTConfiguration.load(configURL: configURL)
     try expect(loadedTrue.screenTermsEnabled == true, "screen_terms.enabled true must round-trip")
-    try expect(loadedTrue.screenTermsDebugLog == false, "screen_terms.debug_log false must round-trip")
+    try expect(loadedTrue.screenTermsDebugLog == true, "screen_terms.debug_log true must round-trip")
+
+    let disabledCfg = TyperetFTConfiguration(screenTermsEnabled: false, screenTermsDebugLog: false)
+    try disabledCfg.save(configURL: configURL)
+    let loadedFalse = try TyperetFTConfiguration.load(configURL: configURL)
+    try expect(loadedFalse.screenTermsEnabled == false, "screen_terms.enabled false must round-trip")
+    try expect(loadedFalse.screenTermsDebugLog == false, "screen_terms.debug_log false must round-trip")
 }
 
 try run("bracket replacer resolves matching pair from cursor after open or close bracket including nesting and emoji") {

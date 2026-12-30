@@ -32,7 +32,7 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
 
     public init(
         contextEnabled: Bool = true,
-        screenTermsEnabled: Bool = true,
+        screenTermsEnabled: Bool = false,
         screenTermsDebugLog: Bool = false,
         prewarmEnabled: Bool = true,
         autoChunkEnabled: Bool = true,
@@ -70,7 +70,7 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         let context = object["context"] as? [String: Any]
         let contextEnabled = (context?["enabled"] as? Bool) ?? true
         let screenTerms = object["screen_terms"] as? [String: Any]
-        let screenTermsEnabled = (screenTerms?["enabled"] as? Bool) ?? true
+        let screenTermsEnabled = (screenTerms?["enabled"] as? Bool) ?? false
         let screenTermsDebugLog = (screenTerms?["debug_log"] as? Bool) ?? false
         let prewarm = object["prewarm"] as? [String: Any]
         let prewarmEnabled = (prewarm?["enabled"] as? Bool) ?? true

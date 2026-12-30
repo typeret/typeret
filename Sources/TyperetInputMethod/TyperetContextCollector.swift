@@ -14,7 +14,7 @@ final class TyperetContextCollector {
     private var debounceWorkItem: DispatchWorkItem?
     private var workspaceObserver: NSObjectProtocol?
     private var isEnabled = true
-    private var isScreenTermsEnabled = true
+    private var isScreenTermsEnabled = false
 
     init(reader: TyperetEditingContextReader) {
         self.reader = reader
