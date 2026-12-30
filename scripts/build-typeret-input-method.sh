@@ -112,7 +112,7 @@ cat > "$IME_APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key>
   <string>__TYPERET_BUILD_VERSION__</string>
   <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
+  <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
   <key>InputMethodConnectionName</key>

@@ -1,0 +1,283 @@
+import Foundation
+
+public enum TyperetInputSourceCLICommand: Equatable, Sendable {
+    case register(TyperetInputSourceRegistrationOptions)
+    case checkEnabled
+
+    /// Parses process arguments for the built-in input-source CLI modes.
+    /// Returns `nil` when normal IMK server startup should proceed.
+    public static func parse(arguments: [String]) -> TyperetInputSourceCLICommand? {
+        let args = Array(arguments.dropFirst())
+        if args.contains("--check-input-source-enabled") {
+            return .checkEnabled
+        }
+        if args.contains("--register-input-source") {
+            return .register(
+                TyperetInputSourceRegistrationOptions(
+                    reactivate: args.contains("--reactivate-input-source")
+                )
+            )
+        }
+        return nil
+    }
+}
+
+public struct TyperetInputSourceRegistrationOptions: Equatable, Sendable {
+    public var reactivate: Bool
+
+    public init(reactivate: Bool = false) {
+        self.reactivate = reactivate
+    }
+
+    /// Parses process arguments for the built-in `--register-input-source` CLI mode.
+    /// Returns `nil` when normal IMK server startup should proceed.
+    public static func parse(arguments: [String]) -> TyperetInputSourceRegistrationOptions? {
+        guard case let .register(options) = TyperetInputSourceCLICommand.parse(arguments: arguments) else {
+            return nil
+        }
+        return options
+    }
+}
+
+public enum TyperetInputSourceRegistrationOutcome: String, Equatable, Sendable {
+    case alreadyEnabled = "already_enabled"
+    case enabled = "enabled"
+    case reactivated = "reactivated"
+    case missingInstalledSource = "missing_installed_source"
+    case enableFailed = "enable_failed"
+    case notEnabledAfterEnable = "not_enabled_after_enable"
+
+    public var isSuccess: Bool {
+        switch self {
+        case .alreadyEnabled, .enabled, .reactivated:
+            return true
+        case .missingInstalledSource, .enableFailed, .notEnabledAfterEnable:
+            return false
+        }
+    }
+}
+
+public struct TyperetInputSourceRegistrationReport: Equatable, Sendable {
+    public var outcome: TyperetInputSourceRegistrationOutcome
+    public var registerStatus: Int32?
+    public var parentEnableStatus: Int32?
+    public var enableStatus: Int32?
+    public var disableStatus: Int32?
+    public var romanDisabled: Bool
+    public var japaneseEnabledAfter: Bool
+
+    public init(
+        outcome: TyperetInputSourceRegistrationOutcome,
+        registerStatus: Int32? = nil,
+        parentEnableStatus: Int32? = nil,
+        enableStatus: Int32? = nil,
+        disableStatus: Int32? = nil,
+        romanDisabled: Bool = false,
+        japaneseEnabledAfter: Bool = false
+    ) {
+        self.outcome = outcome
+        self.registerStatus = registerStatus
+        self.parentEnableStatus = parentEnableStatus
+        self.enableStatus = enableStatus
+        self.disableStatus = disableStatus
+        self.romanDisabled = romanDisabled
+        self.japaneseEnabledAfter = japaneseEnabledAfter
+    }
+
+    public var logLine: String {
+        var parts = [
+            "typeret register: outcome=\(outcome.rawValue)",
+            "enabled=\(japaneseEnabledAfter)",
+            "roman_disabled=\(romanDisabled)",
+        ]
+        if let registerStatus {
+            parts.append("register_status=\(registerStatus)")
+        }
+        if let parentEnableStatus {
+            parts.append("parent_enable_status=\(parentEnableStatus)")
+        }
+        if let disableStatus {
+            parts.append("disable_status=\(disableStatus)")
+        }
+        if let enableStatus {
+            parts.append("enable_status=\(enableStatus)")
+        }
+        return parts.joined(separator: " ")
+    }
+}
+
+public struct TyperetInputSourceCheckReport: Equatable, Sendable {
+    public var japaneseEnabled: Bool
+    public var romanEnabled: Bool
+
+    public init(japaneseEnabled: Bool, romanEnabled: Bool) {
+        self.japaneseEnabled = japaneseEnabled
+        self.romanEnabled = romanEnabled
+    }
+
+    public var isSatisfied: Bool {
+        japaneseEnabled && !romanEnabled
+    }
+
+    public var logLine: String {
+        "typeret register-check: japanese_enabled=\(japaneseEnabled) roman_enabled=\(romanEnabled)"
+    }
+}
+
+public protocol TyperetTISRegistrationBackend {
+    func isSourceEnabled(id: String) -> Bool
+    func isSourceInstalled(id: String) -> Bool
+    func registerInputSource(bundleURL: URL) -> Int32
+    func enableInputSource(id: String) -> Int32?
+    func disableInputSource(id: String) -> Int32?
+    func sleep(milliseconds: Int)
+}
+
+public enum TyperetInputSourceRegistrarCore {
+    public static let bundleID = "app.typeret.inputmethod.typeret"
+    public static let japaneseInputSourceID = "app.typeret.inputmethod.typeret.Japanese"
+    public static let romanInputSourceID = "app.typeret.inputmethod.typeret.Roman"
+
+    /// Checks enabled status using only enabled-source queries (never calling
+    /// `includeAllInstalled: true`) so macOS's in-process TIS cache cannot cause
+    /// false positives. Callers should run this in a fresh process after
+    /// `--register-input-source` to confirm OS-level persistence.
+    public static func checkEnabled(
+        backend: TyperetTISRegistrationBackend
+    ) -> TyperetInputSourceCheckReport {
+        TyperetInputSourceCheckReport(
+            japaneseEnabled: backend.isSourceEnabled(id: japaneseInputSourceID),
+            romanEnabled: backend.isSourceEnabled(id: romanInputSourceID)
+        )
+    }
+
+    /// Registers and attempts to enable `typeret Japanese` while keeping the
+    /// compatibility `Roman` mode disabled. Queries enabled state before
+    /// installed state to avoid macOS's in-process TIS mode cache reporting
+    /// disabled modes as enabled.
+    public static func run(
+        bundleURL: URL,
+        options: TyperetInputSourceRegistrationOptions,
+        backend: TyperetTISRegistrationBackend,
+        discoveryAttempts: Int = 30,
+        discoveryIntervalMs: Int = 100,
+        verifyAttempts: Int = 10,
+        verifyIntervalMs: Int = 100,
+        reactivatePauseMs: Int = 200
+    ) -> TyperetInputSourceRegistrationReport {
+        let initiallyEnabledJapanese = backend.isSourceEnabled(id: japaneseInputSourceID)
+        var romanDisabled = disableRomanIfEnabled(backend: backend)
+
+        // Upgrade path: leave an already-enabled Japanese input source untouched
+        // so the user's active selection and settings are never disturbed.
+        if !options.reactivate, initiallyEnabledJapanese {
+            return TyperetInputSourceRegistrationReport(
+                outcome: .alreadyEnabled,
+                romanDisabled: romanDisabled,
+                japaneseEnabledAfter: true
+            )
+        }
+
+        let registerStatus = backend.registerInputSource(bundleURL: bundleURL)
+
+        var foundInstalled = false
+        let maxDiscovery = max(1, discoveryAttempts)
+        for attempt in 0..<maxDiscovery {
+            if backend.isSourceInstalled(id: japaneseInputSourceID) {
+                foundInstalled = true
+                break
+            }
+            if attempt + 1 < maxDiscovery {
+                backend.sleep(milliseconds: discoveryIntervalMs)
+            }
+        }
+        guard foundInstalled else {
+            return TyperetInputSourceRegistrationReport(
+                outcome: .missingInstalledSource,
+                registerStatus: registerStatus,
+                romanDisabled: romanDisabled,
+                japaneseEnabledAfter: false
+            )
+        }
+
+        var disableStatus: Int32?
+        if options.reactivate, initiallyEnabledJapanese {
+            disableStatus = backend.disableInputSource(id: japaneseInputSourceID)
+            if reactivatePauseMs > 0 {
+                backend.sleep(milliseconds: reactivatePauseMs)
+            }
+        }
+
+        // Enable the parent Keyboard Input Method source before enabling the
+        // Japanese mode so older and newer macOS TIS stacks register both.
+        let parentEnableStatus = backend.enableInputSource(id: bundleID)
+        let enableStatus = backend.enableInputSource(id: japaneseInputSourceID)
+
+        // Enabling the parent IME on macOS can automatically enable the
+        // compatibility Roman mode because its Info.plist keeps default state
+        // true for IMK/Chrome stability. Always disable Roman right after enable.
+        if disableRomanIfEnabled(backend: backend) {
+            romanDisabled = true
+        }
+
+        guard let enableStatus, enableStatus == 0 else {
+            return TyperetInputSourceRegistrationReport(
+                outcome: .enableFailed,
+                registerStatus: registerStatus,
+                parentEnableStatus: parentEnableStatus,
+                enableStatus: enableStatus,
+                disableStatus: disableStatus,
+                romanDisabled: romanDisabled,
+                japaneseEnabledAfter: backend.isSourceEnabled(id: japaneseInputSourceID)
+            )
+        }
+
+        var enabledAfter = false
+        let maxVerify = max(1, verifyAttempts)
+        for attempt in 0..<maxVerify {
+            if backend.isSourceEnabled(id: japaneseInputSourceID) {
+                enabledAfter = true
+                break
+            }
+            if attempt + 1 < maxVerify {
+                backend.sleep(milliseconds: verifyIntervalMs)
+            }
+        }
+
+        if disableRomanIfEnabled(backend: backend) {
+            romanDisabled = true
+        }
+
+        guard enabledAfter else {
+            return TyperetInputSourceRegistrationReport(
+                outcome: .notEnabledAfterEnable,
+                registerStatus: registerStatus,
+                parentEnableStatus: parentEnableStatus,
+                enableStatus: enableStatus,
+                disableStatus: disableStatus,
+                romanDisabled: romanDisabled,
+                japaneseEnabledAfter: false
+            )
+        }
+
+        let outcome: TyperetInputSourceRegistrationOutcome =
+            (options.reactivate && initiallyEnabledJapanese) ? .reactivated : .enabled
+        return TyperetInputSourceRegistrationReport(
+            outcome: outcome,
+            registerStatus: registerStatus,
+            parentEnableStatus: parentEnableStatus,
+            enableStatus: enableStatus,
+            disableStatus: disableStatus,
+            romanDisabled: romanDisabled,
+            japaneseEnabledAfter: true
+        )
+    }
+
+    @discardableResult
+    private static func disableRomanIfEnabled(backend: TyperetTISRegistrationBackend) -> Bool {
+        guard backend.isSourceEnabled(id: romanInputSourceID) else {
+            return false
+        }
+        return backend.disableInputSource(id: romanInputSourceID) == 0
+    }
+}

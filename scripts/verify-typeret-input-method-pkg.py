@@ -14,18 +14,34 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG_IDENTIFIER = "app.typeret.inputmethod.typeret"
 APP_BUNDLE_ID = "app.typeret.inputmethod.typeret"
 APP_RELATIVE_PATH = Path("Library/Input Methods/TyperetInputMethod.app")
+REQUIRED_PREINSTALL = (
+    'APP_DEST=\'/Library/Input Methods/TyperetInputMethod.app\'',
+    "typeret_fresh_install",
+    "CFBundleIdentifier",
+)
+REQUIRED_POSTINSTALL = (
+    "lsregister",
+    "/Library/Input Methods/TyperetInputMethod.app",
+    "codesign --verify --deep --strict",
+    "launchctl asuser",
+    "--register-input-source",
+    "--check-input-source-enabled",
+)
 FORBIDDEN_POSTINSTALL = (
-    "TISRegisterInputSource",
-    "TISEnableInputSource",
     "TISSelectInputSource",
     "com.apple.HIToolbox",
     "TextInputMenuAgent",
     "imklaunchagent",
     "tccutil",
     "TCC.db",
-    "x-apple.systempreferences",
 )
-REQUIRED_POSTINSTALL = ("lsregister", "/Library/Input Methods/TyperetInputMethod.app")
+REQUIRED_INSTALLER_RESOURCES = (
+    "background.png",
+    "ja.lproj/welcome.html",
+    "ja.lproj/conclusion.html",
+    "en.lproj/welcome.html",
+    "en.lproj/conclusion.html",
+)
 
 
 def fail(message: str) -> None:
@@ -65,6 +81,85 @@ def iter_plist_strings(value: object):
     elif isinstance(value, (list, tuple)):
         for child in value:
             yield from iter_plist_strings(child)
+
+
+def verify_distribution(expanded: Path, expected_version: str) -> None:
+    distribution_path = expanded / "Distribution"
+    if not distribution_path.is_file():
+        fail("Product archive has no Distribution file")
+    distribution_text = distribution_path.read_text(encoding="utf-8")
+    try:
+        dist_root = ElementTree.fromstring(distribution_text)
+    except ElementTree.ParseError as exc:
+        fail(f"Distribution XML is invalid: {exc}")
+
+    if dist_root.tag != "installer-gui-script":
+        fail(f"Unexpected Distribution root element: {dist_root.tag}")
+
+    title = dist_root.find("title")
+    if title is None or not (title.text or "").strip():
+        fail("Distribution is missing <title>")
+
+    welcome = dist_root.find("welcome")
+    if welcome is None or welcome.get("file") != "welcome.html":
+        fail("Distribution must configure <welcome file=\"welcome.html\"/>")
+
+    conclusion = dist_root.find("conclusion")
+    if conclusion is None or conclusion.get("file") != "conclusion.html":
+        fail("Distribution must configure <conclusion file=\"conclusion.html\"/>")
+
+    background = dist_root.find("background")
+    if background is None or background.get("file") != "background.png":
+        fail("Distribution must configure <background file=\"background.png\"/>")
+    background_dark = dist_root.find("background-darkAqua")
+    if background_dark is None or background_dark.get("file") != "background.png":
+        fail("Distribution must configure <background-darkAqua file=\"background.png\"/>")
+
+    if dist_root.find("./allowed-os-versions") is not None:
+        fail("Distribution <allowed-os-versions> must be nested inside <volume-check>, not at root")
+    os_versions = dist_root.findall("./volume-check/allowed-os-versions/os-version")
+    if not any(el.get("min") == "14.0" for el in os_versions):
+        fail("Distribution must specify <volume-check><allowed-os-versions><os-version min=\"14.0\"/></allowed-os-versions></volume-check>")
+
+    domains = dist_root.find("domains")
+    if (
+        domains is None
+        or domains.get("enable_localSystem") != "true"
+        or domains.get("enable_anywhere") != "false"
+        or domains.get("enable_currentUserHome") != "false"
+    ):
+        fail("Distribution must restrict domains to localSystem only for minimal installer clicks")
+
+    options = dist_root.find("options")
+    if (
+        options is None
+        or options.get("customize") != "never"
+        or options.get("rootVolumeOnly") != "true"
+        or options.get("hostArchitectures") != "arm64"
+    ):
+        fail("Distribution options must enforce customize=never, rootVolumeOnly=true, and hostArchitectures=arm64")
+
+    pkg_refs = [el for el in dist_root.findall("pkg-ref") if el.get("id") == PKG_IDENTIFIER]
+    if not pkg_refs:
+        fail("Distribution does not reference the typeret package identifier")
+    versioned_refs = [el for el in pkg_refs if el.get("version") == expected_version]
+    if not versioned_refs:
+        fail(f"Distribution does not carry version {expected_version}")
+    if not any((el.get("installKBytes") or "").isdigit() and int(el.get("installKBytes", "0")) > 0 for el in versioned_refs):
+        fail("Distribution pkg-ref must declare a positive installKBytes size")
+
+    resources_dir = expanded / "Resources"
+    for rel_path in REQUIRED_INSTALLER_RESOURCES:
+        resource_file = resources_dir / rel_path
+        if not resource_file.is_file():
+            fail(f"Product archive is missing Resources/{rel_path}")
+        if rel_path.endswith(".png"):
+            if resource_file.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+                fail(f"Installer resource is not a valid PNG: Resources/{rel_path}")
+        else:
+            html_text = resource_file.read_text(encoding="utf-8")
+            if "<html" not in html_text.lower() or "typeret" not in html_text.lower():
+                fail(f"Installer HTML resource is invalid or empty: Resources/{rel_path}")
 
 
 def main() -> None:
@@ -111,14 +206,7 @@ def main() -> None:
         if run_result.returncode != 0:
             fail(f"pkgutil --expand-full failed: {run_result.stderr.strip()}")
 
-        distribution_path = expanded / "Distribution"
-        if not distribution_path.is_file():
-            fail("Product archive has no Distribution file")
-        distribution = distribution_path.read_text(encoding="utf-8")
-        if f'id="{PKG_IDENTIFIER}"' not in distribution:
-            fail("Distribution does not reference the typeret package identifier")
-        if f'version="{expected_version}"' not in distribution:
-            fail(f"Distribution does not carry version {expected_version}")
+        verify_distribution(expanded, expected_version)
 
         package_infos = sorted(expanded.glob("*.pkg/PackageInfo"))
         if len(package_infos) != 1:
@@ -140,6 +228,16 @@ def main() -> None:
         if package_info.get("relocatable") != "false":
             fail("Package must be non-relocatable so Installer keeps /Library/Input Methods")
 
+        preinstall_path = component_dir / "Scripts/preinstall"
+        if not preinstall_path.is_file():
+            fail("Component package is missing preinstall")
+        if not preinstall_path.stat().st_mode & 0o111:
+            fail("preinstall is not executable")
+        preinstall = preinstall_path.read_text(encoding="utf-8")
+        for required in REQUIRED_PREINSTALL:
+            if required not in preinstall:
+                fail(f"preinstall is missing required safeguard: {required}")
+
         postinstall_path = component_dir / "Scripts/postinstall"
         if not postinstall_path.is_file():
             fail("Component package is missing postinstall")
@@ -148,10 +246,10 @@ def main() -> None:
         postinstall = postinstall_path.read_text(encoding="utf-8")
         for required in REQUIRED_POSTINSTALL:
             if required not in postinstall:
-                fail(f"postinstall must keep LaunchServices refresh: {required}")
+                fail(f"postinstall is missing required action: {required}")
         for forbidden in FORBIDDEN_POSTINSTALL:
             if forbidden in postinstall:
-                fail(f"postinstall must not mutate input-source or TCC state: {forbidden}")
+                fail(f"postinstall must not mutate HIToolbox, system daemons, or TCC state: {forbidden}")
 
         payload = component_dir / "Payload"
         app_path = payload / APP_RELATIVE_PATH

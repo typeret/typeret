@@ -1,6 +1,11 @@
 import AppKit
+import Darwin
 import InputMethodKit
 import TyperetInputMethodCore
+
+if let exitCode = TyperetInputSourceCLI.handleIfRequested() {
+    exit(exitCode)
+}
 
 private let fallbackBundleID = "app.typeret.inputmethod.typeret"
 

@@ -32,26 +32,54 @@ APP_REL = Path("Library/Input Methods/TyperetInputMethod.app")
 def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
     (expanded / "component.pkg").mkdir(parents=True, exist_ok=True)
     (expanded / "Distribution").write_text(
+        f'<?xml version="1.0" encoding="utf-8"?>\n'
         f'<installer-gui-script minSpecVersion="2">\n'
-        f'  <pkg-ref id="{PKG_ID}" version="{version}"/>\n'
+        f'  <title>typeret</title>\n'
+        f'  <welcome file="welcome.html" mime-type="text/html"/>\n'
+        f'  <conclusion file="conclusion.html" mime-type="text/html"/>\n'
+        f'  <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>\n'
+        f'  <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>\n'
+        f'  <volume-check><allowed-os-versions><os-version min="14.0"/></allowed-os-versions></volume-check>\n'
+        f'  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>\n'
+        f'  <options customize="never" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64"/>\n'
+        f'  <pkg-ref id="{PKG_ID}" version="{version}" onConclusion="none" installKBytes="42000">#component.pkg</pkg-ref>\n'
         f"</installer-gui-script>\n",
         encoding="utf-8",
     )
+    res_dir = expanded / "Resources"
+    for lang in ("ja.lproj", "en.lproj"):
+        (res_dir / lang).mkdir(parents=True, exist_ok=True)
+        (res_dir / lang / "welcome.html").write_text("<html><body>typeret welcome</body></html>", encoding="utf-8")
+        (res_dir / lang / "conclusion.html").write_text("<html><body>typeret ready</body></html>", encoding="utf-8")
+    (res_dir / "background.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+
     (expanded / "component.pkg/PackageInfo").write_text(
         f'<?xml version="1.0" encoding="utf-8"?>\n'
         f'<pkg-info identifier="{PKG_ID}" version="{version}" install-location="/" relocatable="false">\n'
-        f"  <payload numberOfFiles=\"1\" installKBytes=\"1\"/>\n"
+        f'  <payload numberOfFiles="1" installKBytes="1"/>\n'
         f"</pkg-info>\n",
         encoding="utf-8",
     )
     scripts = expanded / "component.pkg/Scripts"
     scripts.mkdir(parents=True)
+    preinstall = scripts / "preinstall"
+    preinstall.write_text(
+        "#!/bin/sh\n"
+        "APP_DEST='/Library/Input Methods/TyperetInputMethod.app'\n"
+        ": > \"$INSTALLER_TEMP/typeret_fresh_install\"\n"
+        "# CFBundleIdentifier\n",
+        encoding="utf-8",
+    )
+    preinstall.chmod(0o755)
     postinstall = scripts / "postinstall"
     postinstall.write_text(
         "#!/bin/sh\n"
         'LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"\n'
         'APP_DEST="/Library/Input Methods/TyperetInputMethod.app"\n'
-        '"$LSREGISTER" -f "$APP_DEST"\n',
+        '/usr/bin/codesign --verify --deep --strict "$APP_DEST"\n'
+        '"$LSREGISTER" -f "$APP_DEST"\n'
+        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --register-input-source\n'
+        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --check-input-source-enabled\n',
         encoding="utf-8",
     )
     postinstall.chmod(0o755)
@@ -248,18 +276,44 @@ class VerifyPackageTests(unittest.TestCase):
         self.assert_fails("no Distribution file")
 
         def drop_identifier(d: Path):
-            (d / "Distribution").write_text('<installer-gui-script version="1.0.0"/>', encoding="utf-8")
+            p = d / "Distribution"
+            p.write_text(p.read_text(encoding="utf-8").replace(PKG_ID, "other.pkg"), encoding="utf-8")
 
         self.make_variant(drop_identifier)
         self.assert_fails("does not reference the typeret package identifier")
 
         def wrong_dist_version(d: Path):
-            (d / "Distribution").write_text(
-                f'<pkg-ref id="{PKG_ID}" version="9.9.9"/>', encoding="utf-8"
-            )
+            p = d / "Distribution"
+            p.write_text(p.read_text(encoding="utf-8").replace('version="1.0.0"', 'version="9.9.9"'), encoding="utf-8")
 
         self.make_variant(wrong_dist_version)
         self.assert_fails("does not carry version 1.0.0")
+
+        def wrong_arch(d: Path):
+            p = d / "Distribution"
+            p.write_text(p.read_text(encoding="utf-8").replace('hostArchitectures="arm64"', 'hostArchitectures="x86_64"'), encoding="utf-8")
+
+        self.make_variant(wrong_arch)
+        self.assert_fails("hostArchitectures=arm64")
+
+        def root_level_allowed_os(d: Path):
+            p = d / "Distribution"
+            p.write_text(
+                p.read_text(encoding="utf-8").replace(
+                    '<volume-check><allowed-os-versions><os-version min="14.0"/></allowed-os-versions></volume-check>',
+                    '<allowed-os-versions><os-version min="14.0"/></allowed-os-versions>',
+                ),
+                encoding="utf-8",
+            )
+
+        self.make_variant(root_level_allowed_os)
+        self.assert_fails("nested inside <volume-check>")
+
+        self.make_variant(lambda d: (d / "Resources/ja.lproj/conclusion.html").unlink())
+        self.assert_fails("missing Resources/ja.lproj/conclusion.html")
+
+        self.make_variant(lambda d: (d / "Resources/background.png").write_bytes(b"NOTPNG"))
+        self.assert_fails("not a valid PNG")
 
         def two_components(d: Path):
             shutil.copytree(d / "component.pkg", d / "component2.pkg")
@@ -305,6 +359,18 @@ class VerifyPackageTests(unittest.TestCase):
         self.assert_fails("Package must be non-relocatable")
 
     def test_postinstall_failures(self) -> None:
+        def rm_preinstall(d: Path):
+            (d / "component.pkg/Scripts/preinstall").unlink()
+
+        self.make_variant(rm_preinstall)
+        self.assert_fails("missing preinstall")
+
+        def non_exec_preinstall(d: Path):
+            (d / "component.pkg/Scripts/preinstall").chmod(0o644)
+
+        self.make_variant(non_exec_preinstall)
+        self.assert_fails("preinstall is not executable")
+
         def rm_postinstall(d: Path):
             (d / "component.pkg/Scripts/postinstall").unlink()
 
@@ -323,7 +389,7 @@ class VerifyPackageTests(unittest.TestCase):
             p.chmod(0o755)
 
         self.make_variant(missing_required)
-        self.assert_fails("postinstall must keep LaunchServices refresh")
+        self.assert_fails("postinstall is missing required action")
 
         for forbidden in mod.FORBIDDEN_POSTINSTALL[:2]:
             def add_forbidden(d: Path, token: str = forbidden):
@@ -334,7 +400,7 @@ class VerifyPackageTests(unittest.TestCase):
                 p.chmod(0o755)
 
             self.make_variant(add_forbidden)
-            self.assert_fails("postinstall must not mutate input-source or TCC state")
+            self.assert_fails("postinstall must not mutate HIToolbox, system daemons, or TCC state")
 
     def test_payload_files_and_resources_failures(self) -> None:
         app_rel = Path("component.pkg/Payload") / APP_REL

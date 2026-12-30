@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "TyperetMacOSIME",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v14)
     ],
     products: [
         .library(name: "TyperetInputMethodCore", targets: ["TyperetInputMethodCore"]),

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 13px/1.6 -apple-system, BlinkMacSystemFont, sans-serif;
+    margin: 4px 6px 0;
+    color: #1d1d1f;
+  }
+  h1 {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 0 0 8px;
+    color: #047857;
+  }
+  p { margin: 0 0 8px; }
+  ol {
+    margin: 6px 0 10px;
+    padding-left: 20px;
+  }
+  li { margin: 5px 0; }
+  strong { font-weight: 600; }
+  kbd {
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(127, 127, 127, 0.45);
+    background: rgba(127, 127, 127, 0.1);
+  }
+  .tip {
+    margin: 10px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border-left: 3px solid #047857;
+    background: rgba(5, 150, 105, 0.1);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .help {
+    margin-top: 8px;
+    font-size: 11.5px;
+    line-height: 1.55;
+    opacity: 0.85;
+  }
+  a { color: #047857; text-decoration: underline; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    h1, a { color: #34d399; }
+    .tip {
+      border-left-color: #34d399;
+      background: rgba(52, 211, 153, 0.12);
+    }
+    kbd { background: rgba(255, 255, 255, 0.08); }
+  }
+</style>
+</head>
+<body>
+  <h1>Installation Complete</h1>
+  <ol>
+    <li><strong>Enable the input source (first install)</strong>: If <strong>typeret Japanese</strong> is not yet in the input menu, use the opened <em>System Settings → Keyboard</em> window and choose <strong>Text Input → Edit… → + → Japanese → typeret Japanese</strong>.</li>
+    <li><strong>Switch and start typing</strong>: Select <strong>typeret Japanese</strong> from the menu bar (or press <kbd>🌐</kbd> / <kbd>Control</kbd> + <kbd>Space</kbd>), type Japanese and English freely, and press <kbd>Enter</kbd> to convert (press <kbd>Tab</kbd> for local word candidates).</li>
+  </ol>
+  <div class="tip">
+    <strong>Optional tip for higher accuracy</strong>: Open <strong>Settings</strong> from the typeret input menu, enable <strong>Screen Vocabulary Extraction</strong>, and grant Accessibility permission so typeret can use on-screen terms and window context.
+  </div>
+  <p class="help">
+    Only if typeret does not appear in the list, log out and log back in once. See <a href="https://typeret.app/faq/">typeret.app/faq</a> for tips and troubleshooting.
+  </p>
+</body>
+</html>

@@ -3210,4 +3210,303 @@ try run("user dictionary payload strictly respects 20,000 serialized JSON byte c
     )
 }
 
+private final class FakeTISBackend: TyperetTISRegistrationBackend {
+    var enabledIDs: Set<String>
+    var installedIDs: Set<String>
+    var installedAppearsOnAttempt: Int = 1
+    var enabledAppearsOnVerifyAttempt: Int = 1
+    var registerResult: Int32 = 0
+    var enableResult: Int32? = 0
+    var disableResult: Int32? = 0
+    var enableAlsoEnablesRoman: Bool = false
+    var registerCalls: [URL] = []
+    var enableCalls: [String] = []
+    var disableCalls: [String] = []
+    var sleepCalls: [Int] = []
+    var operations: [String] = []
+
+    private var installedChecks = 0
+    private var enabledVerifyChecks = 0
+    private var enableInvoked = false
+
+    init(enabledIDs: Set<String> = [], installedIDs: Set<String> = []) {
+        self.enabledIDs = enabledIDs
+        self.installedIDs = installedIDs
+    }
+
+    func isSourceEnabled(id: String) -> Bool {
+        operations.append("isEnabled:\(id)")
+        if enableInvoked, id == TyperetInputSourceRegistrarCore.japaneseInputSourceID {
+            enabledVerifyChecks += 1
+            if enabledVerifyChecks < enabledAppearsOnVerifyAttempt {
+                return false
+            }
+        }
+        return enabledIDs.contains(id)
+    }
+
+    func isSourceInstalled(id: String) -> Bool {
+        operations.append("isInstalled:\(id)")
+        if id == TyperetInputSourceRegistrarCore.japaneseInputSourceID {
+            installedChecks += 1
+            if installedChecks < installedAppearsOnAttempt {
+                return false
+            }
+        }
+        return installedIDs.contains(id)
+    }
+
+    func registerInputSource(bundleURL: URL) -> Int32 {
+        operations.append("register")
+        registerCalls.append(bundleURL)
+        return registerResult
+    }
+
+    func enableInputSource(id: String) -> Int32? {
+        operations.append("enable:\(id)")
+        enableCalls.append(id)
+        enableInvoked = true
+        if enableResult == 0 {
+            enabledIDs.insert(id)
+            if enableAlsoEnablesRoman {
+                enabledIDs.insert(TyperetInputSourceRegistrarCore.romanInputSourceID)
+            }
+        }
+        return enableResult
+    }
+
+    func disableInputSource(id: String) -> Int32? {
+        operations.append("disable:\(id)")
+        disableCalls.append(id)
+        if disableResult == 0 {
+            enabledIDs.remove(id)
+        }
+        return disableResult
+    }
+
+    func sleep(milliseconds: Int) {
+        sleepCalls.append(milliseconds)
+    }
+}
+
+try run("input source CLI argument parser recognizes register, reactivate, and check flags") {
+    try expect(
+        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod"]) == nil,
+        "normal launch must not trigger CLI registration"
+    )
+    try expect(
+        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--check-input-source-enabled"])
+            == .checkEnabled,
+        "--check-input-source-enabled must parse as checkEnabled"
+    )
+    try expect(
+        TyperetInputSourceRegistrationOptions.parse(arguments: ["TyperetInputMethod", "--register-input-source"])
+            == TyperetInputSourceRegistrationOptions(reactivate: false),
+        "--register-input-source must parse with reactivate=false"
+    )
+    try expect(
+        TyperetInputSourceRegistrationOptions.parse(arguments: [
+            "TyperetInputMethod",
+            "--register-input-source",
+            "--reactivate-input-source"
+        ]) == TyperetInputSourceRegistrationOptions(reactivate: true),
+        "--reactivate-input-source must set reactivate=true"
+    )
+}
+
+try run("input source checkEnabled requires Japanese enabled and Roman disabled without touching installed cache") {
+    let cleanBackend = FakeTISBackend(
+        enabledIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID],
+        installedIDs: [
+            TyperetInputSourceRegistrarCore.bundleID,
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ]
+    )
+    let cleanReport = TyperetInputSourceRegistrarCore.checkEnabled(backend: cleanBackend)
+    try expect(cleanReport.japaneseEnabled, "Japanese should report enabled")
+    try expect(!cleanReport.romanEnabled, "Roman should report disabled")
+    try expect(cleanReport.isSatisfied, "clean Japanese-only state must be satisfied")
+    try expect(
+        !cleanBackend.operations.contains(where: { $0.hasPrefix("isInstalled:") }),
+        "checkEnabled must never query installed sources to avoid macOS TIS cache pollution"
+    )
+
+    let strayRomanBackend = FakeTISBackend(
+        enabledIDs: [
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ]
+    )
+    let strayRomanReport = TyperetInputSourceRegistrarCore.checkEnabled(backend: strayRomanBackend)
+    try expect(strayRomanReport.japaneseEnabled, "Japanese should report enabled")
+    try expect(strayRomanReport.romanEnabled, "Roman should report enabled")
+    try expect(!strayRomanReport.isSatisfied, "enabled Roman mode must fail checkEnabled satisfaction")
+
+    // Also verify Roman disable failure leaves Roman enabled so fresh-process check catches it.
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let romanDisableFail = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [
+            TyperetInputSourceRegistrarCore.bundleID,
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ]
+    )
+    romanDisableFail.enableAlsoEnablesRoman = true
+    romanDisableFail.disableResult = -50
+    let regReport = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: false),
+        backend: romanDisableFail,
+        discoveryAttempts: 1,
+        discoveryIntervalMs: 1,
+        verifyAttempts: 1,
+        verifyIntervalMs: 1,
+        reactivatePauseMs: 1
+    )
+    try expect(!regReport.romanDisabled, "failed Roman disable must report romanDisabled=false")
+    let postCheck = TyperetInputSourceRegistrarCore.checkEnabled(backend: romanDisableFail)
+    try expect(!postCheck.isSatisfied, "fresh check must reject lingering enabled Roman mode")
+}
+
+try run("input source registrar enables Japanese on fresh install and disables auto-enabled Roman") {
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let backend = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ]
+    )
+    backend.installedAppearsOnAttempt = 3
+    backend.enableAlsoEnablesRoman = true
+
+    let report = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: true),
+        backend: backend,
+        discoveryAttempts: 5,
+        discoveryIntervalMs: 10,
+        verifyAttempts: 3,
+        verifyIntervalMs: 10,
+        reactivatePauseMs: 5
+    )
+    try expect(report.outcome == .enabled, "fresh install should report enabled")
+    try expect(report.outcome.isSuccess, "enabled outcome must be success")
+    try expect(report.japaneseEnabledAfter, "Japanese should be enabled after registration")
+    try expect(report.romanDisabled, "auto-enabled Roman mode must be disabled")
+    try expect(backend.registerCalls == [appURL], "bundle URL must be registered")
+    try expect(
+        backend.enableCalls == [
+            TyperetInputSourceRegistrarCore.bundleID,
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID
+        ],
+        "parent IME and Japanese mode should be enabled in order"
+    )
+    try expect(
+        backend.disableCalls == [TyperetInputSourceRegistrarCore.romanInputSourceID],
+        "Roman mode must be disabled after enabling Japanese"
+    )
+    try expect(
+        !backend.enabledIDs.contains(TyperetInputSourceRegistrarCore.romanInputSourceID),
+        "Roman mode must not remain enabled"
+    )
+    try expect(
+        backend.operations.first == "isEnabled:\(TyperetInputSourceRegistrarCore.japaneseInputSourceID)",
+        "enabled state must be queried before installed state to avoid macOS TIS cache pollution"
+    )
+}
+
+try run("input source registrar leaves already-enabled upgrade untouched except disabling stray Roman") {
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let backend = FakeTISBackend(
+        enabledIDs: [
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ],
+        installedIDs: [
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID,
+            TyperetInputSourceRegistrarCore.romanInputSourceID
+        ]
+    )
+
+    let report = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: false),
+        backend: backend
+    )
+    try expect(report.outcome == .alreadyEnabled, "upgrade must report already_enabled")
+    try expect(report.romanDisabled, "stray Roman mode must be disabled on upgrade")
+    try expect(backend.registerCalls.isEmpty, "upgrade must not re-register already-enabled source")
+    try expect(backend.enableCalls.isEmpty, "upgrade must not toggle already-enabled Japanese source")
+    try expect(
+        backend.disableCalls == [TyperetInputSourceRegistrarCore.romanInputSourceID],
+        "upgrade must only disable stray Roman mode"
+    )
+}
+
+try run("input source registrar reactivates stale enabled source on fresh install") {
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let backend = FakeTISBackend(
+        enabledIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID],
+        installedIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID]
+    )
+
+    let report = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: true),
+        backend: backend,
+        discoveryAttempts: 2,
+        discoveryIntervalMs: 1,
+        verifyAttempts: 2,
+        verifyIntervalMs: 1,
+        reactivatePauseMs: 5
+    )
+    try expect(report.outcome == .reactivated, "fresh install with stale enabled entry should reactivate")
+    try expect(backend.disableCalls == [TyperetInputSourceRegistrarCore.japaneseInputSourceID], "Japanese should be disabled before re-enabling")
+    try expect(
+        backend.enableCalls == [
+            TyperetInputSourceRegistrarCore.bundleID,
+            TyperetInputSourceRegistrarCore.japaneseInputSourceID
+        ],
+        "parent IME and Japanese should be re-enabled"
+    )
+}
+
+try run("input source registrar reports failure when enable fails or never becomes enabled") {
+    let appURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app")
+    let failBackend = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID]
+    )
+    failBackend.enableResult = -50
+    let failReport = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: true),
+        backend: failBackend,
+        discoveryAttempts: 1,
+        discoveryIntervalMs: 1,
+        verifyAttempts: 1,
+        verifyIntervalMs: 1,
+        reactivatePauseMs: 1
+    )
+    try expect(failReport.outcome == .enableFailed, "non-zero TISEnableInputSource must report enable_failed")
+    try expect(!failReport.outcome.isSuccess, "enable_failed must not be success")
+
+    let missingBackend = FakeTISBackend(enabledIDs: [], installedIDs: [])
+    let missingReport = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: false),
+        backend: missingBackend,
+        discoveryAttempts: 2,
+        discoveryIntervalMs: 1,
+        verifyAttempts: 1,
+        verifyIntervalMs: 1,
+        reactivatePauseMs: 1
+    )
+    try expect(missingReport.outcome == .missingInstalledSource, "undiscovered source must report missing_installed_source")
+    try expect(!missingReport.outcome.isSuccess, "missing_installed_source must not be success")
+}
+
 print("TyperetInputMethodCoreTests passed")
