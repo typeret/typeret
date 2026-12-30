@@ -29,6 +29,79 @@ private final class TyperetSettingsWindow: NSWindow {
     }
 }
 
+private final class TyperetHelpButton: NSButton {
+    private let faqURL: URL
+    private var hoverTrackingArea: NSTrackingArea?
+
+    init(faqURL: URL, toolTip: String, accessibilityTitle: String) {
+        self.faqURL = faqURL
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        setButtonType(.momentaryChange)
+        if let symbol = NSImage(
+            systemSymbolName: "questionmark.circle",
+            accessibilityDescription: "\(accessibilityTitle) のヘルプ"
+        )?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular)) {
+            image = symbol
+            imagePosition = .imageOnly
+        } else {
+            title = "?"
+            font = .systemFont(ofSize: 12, weight: .medium)
+        }
+        contentTintColor = .secondaryLabelColor
+        self.toolTip = toolTip
+        setAccessibilityLabel("\(accessibilityTitle) のヘルプ")
+        setAccessibilityHelp("クリックするとホームページの FAQ の該当箇所をブラウザで開きます")
+        target = self
+        action = #selector(openFAQ(_:))
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 18),
+            heightAnchor.constraint(equalToConstant: 18),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        contentTintColor = .controlAccentColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        contentTintColor = .secondaryLabelColor
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    @objc private func openFAQ(_ sender: Any?) {
+        contentTintColor = .secondaryLabelColor
+        NSWorkspace.shared.open(faqURL)
+    }
+}
+
 @MainActor
 final class TyperetSettingsWindowController: NSWindowController,
     NSTabViewDelegate,
@@ -39,6 +112,20 @@ final class TyperetSettingsWindowController: NSWindowController,
     enum Tab: String {
         case general = "general"
         case userDictionary = "user_dictionary"
+    }
+
+    private enum FAQTopic: String {
+        case context = "setting-context"
+        case screenTerms = "setting-screen-terms"
+        case prewarm = "setting-prewarm"
+        case autoChunk = "setting-auto-chunk"
+        case autoDictionary = "setting-auto-dictionary"
+        case userDictionary = "user-dictionary"
+        case accessibilityPermission = "accessibility-permission"
+
+        var url: URL {
+            URL(string: "https://typeret.app/faq/#\(rawValue)")!
+        }
     }
 
     private static let enabledColumnID = NSUserInterfaceItemIdentifier("enabled")
@@ -55,6 +142,11 @@ final class TyperetSettingsWindowController: NSWindowController,
     private let accessibilityStatusLabel = NSTextField(labelWithString: "")
     private let openAccessibilitySettingsButton = NSButton(title: "アクセシビリティ設定を開く…", target: nil, action: nil)
     private let revealAppButton = NSButton(title: "アプリを表示", target: nil, action: nil)
+    private let accessibilityHelpButton = TyperetHelpButton(
+        faqURL: FAQTopic.accessibilityPermission.url,
+        toolTip: "許可したのに未許可のままになる場合や更新後の再設定手順を確認します\nクリックで FAQ を開く",
+        accessibilityTitle: "アクセシビリティ権限"
+    )
     private let accessibilityStatusStack = NSStackView()
     private let screenTermsDebugLogCheckbox = NSButton(
         checkboxWithTitle: "抽出・送信した Terms をログへ記録（デバッグ用・平文保存）",
@@ -223,17 +315,32 @@ final class TyperetSettingsWindowController: NSWindowController,
     private func buildGeneralTabView() -> NSView {
         let container = NSView()
 
+        let contextTooltip = "変換時にアプリ名やカーソル前後の文章を文脈として渡し、変換精度を上げます（パスワード欄などでは自動停止）"
         contextCheckbox.target = self
         contextCheckbox.action = #selector(contextToggled(_:))
-        contextCheckbox.toolTip = "変換時に app context と before/after cursor context を渡します"
+        contextCheckbox.toolTip = contextTooltip
+        let contextRow = makeHelpRow(
+            control: contextCheckbox,
+            topic: .context,
+            tooltip: contextTooltip,
+            accessibilityTitle: "コンテキスト取得"
+        )
 
+        let screenTermsTooltip = "表示中のアクティブペインから固有名詞・技術語をバックグラウンド抽出し、変換ヒント (Terms:) として使います（アクセシビリティ権限が必要）"
         screenTermsCheckbox.target = self
         screenTermsCheckbox.action = #selector(screenTermsToggled(_:))
-        screenTermsCheckbox.toolTip = "表示中のアクティブペインから固有名詞・技術語をバックグラウンド抽出し、Terms: として変換精度を上げます（アクセシビリティ権限が必要）"
+        screenTermsCheckbox.toolTip = screenTermsTooltip
+        let screenTermsRow = makeHelpRow(
+            control: screenTermsCheckbox,
+            topic: .screenTerms,
+            tooltip: screenTermsTooltip,
+            accessibilityTitle: "画面語彙の自動抽出"
+        )
 
         accessibilityStatusLabel.font = .systemFont(ofSize: 11.5)
         accessibilityStatusLabel.lineBreakMode = .byTruncatingTail
         accessibilityStatusLabel.maximumNumberOfLines = 1
+        accessibilityStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         openAccessibilitySettingsButton.target = self
         openAccessibilitySettingsButton.action = #selector(openAccessibilitySettings(_:))
@@ -249,12 +356,12 @@ final class TyperetSettingsWindowController: NSWindowController,
         let indentSpacer = NSView()
         indentSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
         accessibilityStatusStack.setViews(
-            [indentSpacer, accessibilityStatusLabel, openAccessibilitySettingsButton, revealAppButton],
+            [indentSpacer, accessibilityStatusLabel, openAccessibilitySettingsButton, revealAppButton, accessibilityHelpButton],
             in: .leading
         )
         accessibilityStatusStack.orientation = .horizontal
         accessibilityStatusStack.alignment = .centerY
-        accessibilityStatusStack.spacing = 8
+        accessibilityStatusStack.spacing = 6
 
         #if DEBUG || TYPERET_DEV_BUILD
         screenTermsDebugLogCheckbox.controlSize = .small
@@ -271,7 +378,7 @@ final class TyperetSettingsWindowController: NSWindowController,
         #endif
 
         let screenTermsGroup = NSStackView(views: [
-            screenTermsCheckbox,
+            screenTermsRow,
             accessibilityStatusStack,
             screenTermsDebugLogStack
         ])
@@ -279,14 +386,38 @@ final class TyperetSettingsWindowController: NSWindowController,
         screenTermsGroup.alignment = .leading
         screenTermsGroup.spacing = 4
 
-        prewarmCheckbox.toolTip = "入力開始時にコンテキストを事前 Prefill し、Enter 押下後の待機時間を短縮します"
-        autoChunkCheckbox.toolTip = "入力が長くなったときにローカルの境界判定モデルで区切り位置を判定し、前半をクラウドで自動変換・確定します"
-        autoDictionaryCheckbox.toolTip = "入力欄に繰り返し現れる辞書外の英字固有語を検出し、右上の通知バナーとユーザー辞書タブからワンクリック登録を提案します"
+        let prewarmTooltip = "入力開始時に文脈だけを先に送ってサーバー側を準備し、Enter 後の待ち時間を短縮します（入力文字列や辞書は送りません）"
+        prewarmCheckbox.toolTip = prewarmTooltip
+        let prewarmRow = makeHelpRow(
+            control: prewarmCheckbox,
+            topic: .prewarm,
+            tooltip: prewarmTooltip,
+            accessibilityTitle: "コンテキスト先読み"
+        )
 
+        let autoChunkTooltip = "長い入力の切れ目を端末内のモデルで判定し、前半を Enter 前に自動でクラウド変換・確定します"
+        autoChunkCheckbox.toolTip = autoChunkTooltip
+        let autoChunkRow = makeHelpRow(
+            control: autoChunkCheckbox,
+            topic: .autoChunk,
+            tooltip: autoChunkTooltip,
+            accessibilityTitle: "長文を自動分割変換"
+        )
+
+        let autoDictionaryTooltip = "繰り返し現れる辞書外の英字固有語を端末内で検出し、承認した語だけをユーザー辞書へ登録できます"
+        autoDictionaryCheckbox.toolTip = autoDictionaryTooltip
+        let autoDictionaryRow = makeHelpRow(
+            control: autoDictionaryCheckbox,
+            topic: .autoDictionary,
+            tooltip: autoDictionaryTooltip,
+            accessibilityTitle: "未知の英字固有語の自動辞書提案"
+        )
+
+        let faqLinkButton = makeWebLinkButton(title: "FAQ", action: #selector(openFAQPage(_:)))
         let privacyLinkButton = makeWebLinkButton(title: "プライバシー", action: #selector(openPrivacyPage(_:)))
         let termsLinkButton = makeWebLinkButton(title: "利用規約", action: #selector(openTermsPage(_:)))
         let licensesLinkButton = makeWebLinkButton(title: "ライセンス", action: #selector(openLicensesPage(_:)))
-        let legalLinksStack = NSStackView(views: [privacyLinkButton, termsLinkButton, licensesLinkButton])
+        let legalLinksStack = NSStackView(views: [faqLinkButton, privacyLinkButton, termsLinkButton, licensesLinkButton])
         legalLinksStack.orientation = .horizontal
         legalLinksStack.alignment = .centerY
         legalLinksStack.spacing = 12
@@ -314,11 +445,11 @@ final class TyperetSettingsWindowController: NSWindowController,
         footerStack.spacing = 12
 
         let rootStack = NSStackView(views: [
-            contextCheckbox,
+            contextRow,
             screenTermsGroup,
-            prewarmCheckbox,
-            autoChunkCheckbox,
-            autoDictionaryCheckbox,
+            prewarmRow,
+            autoChunkRow,
+            autoDictionaryRow,
             legalLinksStack,
             footerStack
         ])
@@ -332,6 +463,7 @@ final class TyperetSettingsWindowController: NSWindowController,
             rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+            accessibilityStatusStack.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor),
             footerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12)
         ])
@@ -386,7 +518,15 @@ final class TyperetSettingsWindowController: NSWindowController,
         importTSVButton.bezelStyle = .rounded
         importTSVButton.toolTip = "読み<TAB>単語 形式の TSV ファイルを取り込みます"
 
-        let toolbarStack = NSStackView(views: [searchField, dictCountLabel, importTSVButton])
+        let importTSVGroup = makeHelpRow(
+            control: importTSVButton,
+            topic: .userDictionary,
+            tooltip: "ユーザー辞書の登録ルールと、読み<TAB>単語 形式の TSV 一括取り込み方法を確認します",
+            accessibilityTitle: "ユーザー辞書・TSV インポート",
+            spacing: 4
+        )
+
+        let toolbarStack = NSStackView(views: [searchField, dictCountLabel, importTSVGroup])
         toolbarStack.orientation = .horizontal
         toolbarStack.alignment = .centerY
         toolbarStack.spacing = 10
@@ -572,12 +712,37 @@ final class TyperetSettingsWindowController: NSWindowController,
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
+    private func makeHelpRow(
+        control: NSView,
+        topic: FAQTopic,
+        tooltip: String,
+        accessibilityTitle: String,
+        spacing: CGFloat = 6
+    ) -> NSStackView {
+        let helpButton = TyperetHelpButton(
+            faqURL: topic.url,
+            toolTip: "\(tooltip)\nクリックで FAQ を開く",
+            accessibilityTitle: accessibilityTitle
+        )
+        let row = NSStackView(views: [control, helpButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = spacing
+        return row
+    }
+
     private func makeWebLinkButton(title: String, action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
         button.isBordered = false
         button.font = .systemFont(ofSize: 11.5)
         button.contentTintColor = .linkColor
         return button
+    }
+
+    @objc private func openFAQPage(_ sender: Any?) {
+        if let url = URL(string: "https://typeret.app/faq/") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func openPrivacyPage(_ sender: Any?) {
@@ -617,11 +782,13 @@ final class TyperetSettingsWindowController: NSWindowController,
             accessibilityStatusLabel.textColor = .systemGreen
             openAccessibilitySettingsButton.isHidden = true
             revealAppButton.isHidden = true
+            accessibilityHelpButton.isHidden = true
         } else {
             accessibilityStatusLabel.stringValue = "アクセシビリティ権限が未許可です（TyperetInputMethod.app を許可してください）"
             accessibilityStatusLabel.textColor = .systemOrange
             openAccessibilitySettingsButton.isHidden = false
             revealAppButton.isHidden = false
+            accessibilityHelpButton.isHidden = false
         }
     }
 
