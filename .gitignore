@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+swift-boundary-splitter/.build/
+.swiftpm/
+swift-boundary-splitter/.swiftpm/
+build/
+__pycache__/
+*.pyc
+*.pyo
