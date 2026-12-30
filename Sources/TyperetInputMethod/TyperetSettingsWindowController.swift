@@ -102,8 +102,71 @@ private final class TyperetHelpButton: NSButton {
     }
 }
 
+private final class TyperetSubtleActionButton: NSButton {
+    private var hoverTrackingArea: NSTrackingArea?
+    private let hoverTintColor: NSColor
+
+    init(
+        title: String,
+        hoverTintColor: NSColor = .systemRed,
+        toolTip: String,
+        accessibilityLabel: String
+    ) {
+        self.hoverTintColor = hoverTintColor
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        self.title = title
+        isBordered = false
+        setButtonType(.momentaryChange)
+        font = .systemFont(ofSize: 11.5)
+        contentTintColor = .secondaryLabelColor
+        self.toolTip = toolTip
+        setAccessibilityLabel(accessibilityLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if isEnabled {
+            contentTintColor = hoverTintColor
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        contentTintColor = .secondaryLabelColor
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+}
+
 @MainActor
 final class TyperetSettingsWindowController: NSWindowController,
+    NSWindowDelegate,
     NSTabViewDelegate,
     NSTableViewDataSource,
     NSTableViewDelegate,
@@ -158,7 +221,14 @@ final class TyperetSettingsWindowController: NSWindowController,
     private let autoChunkCheckbox = NSButton(checkboxWithTitle: "長文を自動分割変換（境界判定のみローカル）", target: nil, action: nil)
     private let autoDictionaryCheckbox = NSButton(checkboxWithTitle: "未知の英字固有語を検出して辞書登録を提案", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
+    private let cancelButton = NSButton(title: "キャンセル", target: nil, action: nil)
     private let saveButton = NSButton(title: "保存", target: nil, action: nil)
+    private let uninstallButton = TyperetSubtleActionButton(
+        title: "アンインストール…",
+        toolTip: "typeret をこの Mac からアンインストールします",
+        accessibilityLabel: "typeret をアンインストール"
+    )
+    private var isUninstalling = false
     private var dictionaryObserver: NSObjectProtocol?
     private var suggestionsObserver: NSObjectProtocol?
     private var windowKeyObserver: NSObjectProtocol?
@@ -200,6 +270,7 @@ final class TyperetSettingsWindowController: NSWindowController,
         window.center()
 
         super.init(window: window)
+        window.delegate = self
         buildContent()
         reload()
 
@@ -417,7 +488,17 @@ final class TyperetSettingsWindowController: NSWindowController,
         let privacyLinkButton = makeWebLinkButton(title: "プライバシー", action: #selector(openPrivacyPage(_:)))
         let termsLinkButton = makeWebLinkButton(title: "利用規約", action: #selector(openTermsPage(_:)))
         let licensesLinkButton = makeWebLinkButton(title: "ライセンス", action: #selector(openLicensesPage(_:)))
-        let legalLinksStack = NSStackView(views: [faqLinkButton, privacyLinkButton, termsLinkButton, licensesLinkButton])
+        let linksSpacer = NSView()
+        uninstallButton.target = self
+        uninstallButton.action = #selector(confirmUninstall(_:))
+        let legalLinksStack = NSStackView(views: [
+            faqLinkButton,
+            privacyLinkButton,
+            termsLinkButton,
+            licensesLinkButton,
+            linksSpacer,
+            uninstallButton
+        ])
         legalLinksStack.orientation = .horizontal
         legalLinksStack.alignment = .centerY
         legalLinksStack.spacing = 12
@@ -431,7 +512,8 @@ final class TyperetSettingsWindowController: NSWindowController,
         saveButton.bezelStyle = .rounded
         saveButton.keyEquivalent = "\r"
 
-        let cancelButton = NSButton(title: "キャンセル", target: self, action: #selector(cancel(_:)))
+        cancelButton.target = self
+        cancelButton.action = #selector(cancel(_:))
         cancelButton.bezelStyle = .rounded
 
         let buttonStack = NSStackView(views: [cancelButton, saveButton])
@@ -464,6 +546,8 @@ final class TyperetSettingsWindowController: NSWindowController,
             rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
             accessibilityStatusStack.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor),
+            legalLinksStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            linksSpacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12),
             footerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12)
         ])
@@ -672,6 +756,155 @@ final class TyperetSettingsWindowController: NSWindowController,
         return container
     }
 
+    // MARK: - NSWindowDelegate
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !isUninstalling
+    }
+
+    // MARK: - Uninstall flow
+
+    @objc private func confirmUninstall(_ sender: Any?) {
+        uninstallButton.contentTintColor = .secondaryLabelColor
+        guard !isUninstalling else { return }
+
+        let target = TyperetUninstaller.currentTarget()
+        if case .unsupported(let bundleURL) = target {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "この場所からはアンインストールできません"
+            alert.informativeText = "現在の typeret は通常のインストール先ではない場所から起動されています。\n\(bundleURL.path)"
+            alert.addButton(withTitle: "閉じる")
+            presentAlert(alert)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "typeret をアンインストールしますか？"
+        switch target {
+        case .system:
+            alert.informativeText = "アプリ本体（/Library/Input Methods/TyperetInputMethod.app）とシステム登録情報を削除します。\n実行時に macOS の管理者パスワード（または Touch ID）の確認が表示されます。"
+        case .userLocal:
+            alert.informativeText = "アプリ本体（~/Library/Input Methods/TyperetInputMethod.app）と関連ファイルを削除します。"
+        case .unsupported:
+            return
+        }
+
+        let removeUserDataCheckbox = NSButton(
+            checkboxWithTitle: "設定とユーザー辞書（~/.config/typeret）も削除する",
+            target: nil,
+            action: nil
+        )
+        removeUserDataCheckbox.state = .off
+        removeUserDataCheckbox.font = .systemFont(ofSize: 12)
+        removeUserDataCheckbox.sizeToFit()
+        alert.accessoryView = removeUserDataCheckbox
+
+        // First button is the default Return button so accidental Enter safely cancels.
+        alert.addButton(withTitle: "キャンセル")
+        let proceedButton = alert.addButton(withTitle: "アンインストール")
+        if #available(macOS 11.0, *) {
+            proceedButton.hasDestructiveAction = true
+        }
+
+        presentAlert(alert) { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn else {
+                return
+            }
+            self.beginUninstall(target: target, removeUserData: removeUserDataCheckbox.state == .on)
+        }
+    }
+
+    private func beginUninstall(target: TyperetUninstallTarget, removeUserData: Bool) {
+        isUninstalling = true
+        TyperetUninstaller.isUninstallInProgress = true
+        setUninstallBusyUI(true)
+
+        TyperetUninstaller.performUninstall(target: target, removeUserData: removeUserData) { [weak self] outcome in
+            guard let self else {
+                TyperetUninstaller.isUninstallInProgress = false
+                return
+            }
+            switch outcome {
+            case .cancelled:
+                self.isUninstalling = false
+                TyperetUninstaller.isUninstallInProgress = false
+                self.setUninstallBusyUI(false)
+                self.statusLabel.stringValue = ""
+
+            case .failed(let message):
+                self.isUninstalling = false
+                TyperetUninstaller.isUninstallInProgress = false
+                self.setUninstallBusyUI(false)
+                self.statusLabel.stringValue = ""
+                let errorAlert = NSAlert()
+                errorAlert.alertStyle = .critical
+                errorAlert.messageText = "アンインストールを完了できませんでした"
+                errorAlert.informativeText = message
+                errorAlert.addButton(withTitle: "閉じる")
+                self.presentAlert(errorAlert)
+
+            case .succeeded(_, let userDataStatus, let preservedSharedState, let warnings):
+                let doneAlert = NSAlert()
+                doneAlert.alertStyle = warnings.isEmpty ? .informational : .warning
+                doneAlert.messageText = "typeret をアンインストールしました"
+                var lines: [String] = []
+                switch userDataStatus {
+                case .removed:
+                    lines.append("アプリ本体、設定、ユーザー辞書を削除しました。")
+                case .notRequested:
+                    lines.append("アプリ本体を削除しました（設定とユーザー辞書 ~/.config/typeret は保持されています）。")
+                case .failed:
+                    lines.append("アプリ本体を削除しましたが、設定とユーザー辞書（~/.config/typeret）は削除できず残っています。")
+                }
+                if preservedSharedState {
+                    lines.append("別のインストール先に typeret が残っているため、共有の入力ソース設定とログは保持しました。")
+                } else {
+                    lines.append("システム設定の「入力ソース」や「アクセシビリティ」に項目が残っている場合は、一覧から削除してください。")
+                }
+                if !warnings.isEmpty {
+                    lines.append("")
+                    lines.append("一部の補助処理に警告があります:")
+                    lines.append(contentsOf: warnings)
+                }
+                doneAlert.informativeText = lines.joined(separator: "\n")
+                doneAlert.addButton(withTitle: "完了")
+                self.presentAlert(doneAlert) { [weak self] _ in
+                    self?.isUninstalling = false
+                    TyperetUninstaller.isUninstallInProgress = false
+                    self?.close()
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
+    private func setUninstallBusyUI(_ busy: Bool) {
+        uninstallButton.isEnabled = !busy
+        saveButton.isEnabled = !busy
+        cancelButton.isEnabled = !busy
+        if busy {
+            statusLabel.stringValue = "アンインストールしています…"
+            statusLabel.textColor = .secondaryLabelColor
+        }
+    }
+
+    private func presentAlert(
+        _ alert: NSAlert,
+        completion: ((NSApplication.ModalResponse) -> Void)? = nil
+    ) {
+        if let window, window.isVisible {
+            alert.beginSheetModal(for: window) { response in
+                completion?(response)
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            let response = alert.runModal()
+            completion?(response)
+        }
+    }
+
     // MARK: - NSTabViewDelegate
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
@@ -806,6 +1039,7 @@ final class TyperetSettingsWindowController: NSWindowController,
     }
 
     @objc private func save(_ sender: Any?) {
+        guard !isUninstalling else { return }
         do {
             let configuration = TyperetFTConfiguration(
                 contextEnabled: contextCheckbox.state == .on,
@@ -830,6 +1064,7 @@ final class TyperetSettingsWindowController: NSWindowController,
     }
 
     @objc private func cancel(_ sender: Any?) {
+        guard !isUninstalling else { return }
         close()
     }
 

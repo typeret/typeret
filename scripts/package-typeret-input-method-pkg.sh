@@ -69,7 +69,8 @@ for required_flag in \
   "--refresh-system-input-sources" \
   "--register-input-source" \
   "--check-input-source-enabled" \
-  "--onboarding"
+  "--onboarding" \
+  "--uninstall-system"
 do
   if ! LC_ALL=C grep -aFq -- "$required_flag" "$APP_EXEC_SOURCE"; then
     echo "Refusing to package stale TyperetInputMethod binary missing required CLI flag: $required_flag" >&2
@@ -240,7 +241,7 @@ if [ -n "$CONSOLE_UID" ]; then
         pid = $1
         cmd = $0
         sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
-        if (cmd == exec_path || (index(cmd, exec_path " ") == 1 && cmd !~ /(^| )--(onboarding|register-input-source|check-input-source-enabled|refresh-system-input-sources)( |$)/)) {
+        if (cmd == exec_path || (index(cmd, exec_path " ") == 1 && cmd !~ /(^| )--(onboarding|register-input-source|check-input-source-enabled|refresh-system-input-sources|uninstall-system)( |$)/)) {
           print pid
         }
       }

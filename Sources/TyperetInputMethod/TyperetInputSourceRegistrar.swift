@@ -1,4 +1,5 @@
 import Carbon
+import Darwin
 import Foundation
 import TyperetInputMethodCore
 
@@ -67,6 +68,23 @@ enum TyperetInputSourceCLI {
         switch command {
         case .onboarding:
             return nil
+        case .uninstallSystem:
+            let uninstallBackend = LiveSystemUninstallBackend()
+            switch TyperetUninstallerCore.runSystemUninstall(
+                bundleURL: Bundle.main.bundleURL,
+                backend: uninstallBackend
+            ) {
+            case .success(let report):
+                for line in report.outputLines {
+                    print(line)
+                }
+                fflush(stdout)
+                return 0
+            case .failure(let error):
+                fputs("typeret uninstall-system: \(error.localizedDescription)\n", stderr)
+                fflush(stderr)
+                return 1
+            }
         case .refreshSystemCache:
             let report = TyperetInputSourceRegistrarCore.refreshSystemCache(
                 bundleURL: Bundle.main.bundleURL,

@@ -5,11 +5,15 @@ public enum TyperetInputSourceCLICommand: Equatable, Sendable {
     case checkEnabled
     case refreshSystemCache
     case onboarding
+    case uninstallSystem
 
     /// Parses process arguments for the built-in CLI and onboarding modes.
     /// Returns `nil` when normal IMK server startup should proceed.
     public static func parse(arguments: [String]) -> TyperetInputSourceCLICommand? {
         let args = Array(arguments.dropFirst())
+        if args.contains("--uninstall-system") {
+            return .uninstallSystem
+        }
         if args.contains("--onboarding") {
             return .onboarding
         }

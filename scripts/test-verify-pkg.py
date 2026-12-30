@@ -93,7 +93,7 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
         if name == "TyperetInputMethod":
             p.write_bytes(
                 b"#!/bin/sh\n# --refresh-system-input-sources --register-input-source "
-                b"--check-input-source-enabled --onboarding\nexit 0\n"
+                b"--check-input-source-enabled --onboarding --uninstall-system\nexit 0\n"
             )
         else:
             p.write_bytes(b"#!/bin/sh\nexit 0\n")

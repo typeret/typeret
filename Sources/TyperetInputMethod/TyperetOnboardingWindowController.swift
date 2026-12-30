@@ -299,6 +299,10 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !TyperetUninstaller.isUninstallInProgress
+    }
+
     func windowWillClose(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
@@ -318,7 +322,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             NotificationCenter.default.removeObserver(windowKeyObserver)
             self.windowKeyObserver = nil
         }
-        if terminateOnClose {
+        if terminateOnClose && !TyperetUninstaller.isUninstallInProgress {
             NSApp.terminate(nil)
         }
     }

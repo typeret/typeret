@@ -268,6 +268,7 @@ def main() -> None:
             b"--register-input-source",
             b"--check-input-source-enabled",
             b"--onboarding",
+            b"--uninstall-system",
         ):
             if required_flag not in executable_bytes:
                 fail(

@@ -3538,4 +3538,269 @@ try run("input source registrar reports failure when enable fails or never becom
     try expect(!missingReport.outcome.isSuccess, "missing_installed_source must not be success")
 }
 
+final class FakeSystemUninstallBackend: TyperetSystemUninstallBackend {
+    var isRoot: Bool
+    var exists: Bool
+    var symlink: Bool
+    var directory: Bool
+    var removeShouldFail: Bool
+    var leaveBehindAfterRemove: Bool
+    var forgetReceiptResult: Bool
+    var snapshottedSiblings: [TyperetProcessIdentity]
+    var snapshotBeforeRemove = false
+    var unregisteredPaths: [String] = []
+    var removedPaths: [String] = []
+    var forgottenReceipts: [String] = []
+    var refreshedTIS = false
+
+    init(
+        isRoot: Bool = true,
+        exists: Bool = true,
+        symlink: Bool = false,
+        directory: Bool = true,
+        removeShouldFail: Bool = false,
+        leaveBehindAfterRemove: Bool = false,
+        forgetReceiptResult: Bool = true,
+        snapshottedSiblings: [TyperetProcessIdentity] = []
+    ) {
+        self.isRoot = isRoot
+        self.exists = exists
+        self.symlink = symlink
+        self.directory = directory
+        self.removeShouldFail = removeShouldFail
+        self.leaveBehindAfterRemove = leaveBehindAfterRemove
+        self.forgetReceiptResult = forgetReceiptResult
+        self.snapshottedSiblings = snapshottedSiblings
+    }
+
+    func snapshotBundleProcesses(bundlePath: String) -> [TyperetProcessIdentity] {
+        snapshotBeforeRemove = removedPaths.isEmpty
+        return snapshottedSiblings
+    }
+
+    func unregisterLaunchServices(bundlePath: String) {
+        unregisteredPaths.append(bundlePath)
+    }
+
+    func removeBundle(atPath path: String) throws {
+        removedPaths.append(path)
+        if removeShouldFail {
+            throw TyperetUninstallError.removalFailed("permission denied")
+        }
+        if !leaveBehindAfterRemove {
+            exists = false
+        }
+    }
+
+    func bundleExists(atPath path: String) -> Bool {
+        exists
+    }
+
+    func isSymbolicLink(atPath path: String) -> Bool {
+        symlink
+    }
+
+    func isDirectory(atPath path: String) -> Bool {
+        directory
+    }
+
+    func forgetPackageReceipt(identifier: String) -> Bool {
+        forgottenReceipts.append(identifier)
+        return forgetReceiptResult
+    }
+
+    func refreshTISInstalledSources() {
+        refreshedTIS = true
+    }
+}
+
+try run("uninstaller CLI flag, target resolution, cleanup paths, and admin cancellation detection") {
+    try expect(
+        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--uninstall-system"]) == .uninstallSystem,
+        "--uninstall-system should parse as .uninstallSystem"
+    )
+
+    let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
+    let systemURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app", isDirectory: true)
+    let userURL = URL(fileURLWithPath: "/Users/example/Library/Input Methods/TyperetInputMethod.app", isDirectory: true)
+    let tmpURL = URL(fileURLWithPath: "/tmp/TyperetInputMethod.app", isDirectory: true)
+
+    let resolvedSystem = TyperetUninstallerCore.resolveTarget(bundleURL: systemURL, homeDirectoryURL: home)
+    try expect(resolvedSystem == .system(bundleURL: systemURL), "system bundle should resolve as .system")
+    try expect(resolvedSystem.requiresAdministratorPrivileges, "system bundle must require admin privileges")
+    try expect(
+        TyperetUninstallerCore.alternateInstallURL(for: resolvedSystem, homeDirectoryURL: home) == userURL,
+        "system target alternate install should be user-local bundle"
+    )
+
+    let resolvedUser = TyperetUninstallerCore.resolveTarget(bundleURL: userURL, homeDirectoryURL: home)
+    try expect(resolvedUser == .userLocal(bundleURL: userURL), "user-local bundle should resolve as .userLocal")
+    try expect(!resolvedUser.requiresAdministratorPrivileges, "user-local bundle must not require admin privileges")
+    try expect(
+        TyperetUninstallerCore.alternateInstallURL(for: resolvedUser, homeDirectoryURL: home) == systemURL,
+        "user-local target alternate install should be system bundle"
+    )
+
+    let resolvedTmp = TyperetUninstallerCore.resolveTarget(bundleURL: tmpURL, homeDirectoryURL: home)
+    try expect(resolvedTmp == .unsupported(bundleURL: tmpURL), "arbitrary bundle path must resolve as .unsupported")
+    try expect(
+        TyperetUninstallerCore.alternateInstallURL(for: resolvedTmp, homeDirectoryURL: home) == nil,
+        "unsupported target should have no alternate install URL"
+    )
+
+    let normalAuxURLs = TyperetUninstallerCore.sharedAuxiliaryCleanupURLs(
+        homeDirectoryURL: home,
+        preserveSharedState: false
+    ).map(\.path)
+    try expect(
+        normalAuxURLs == [
+            "/Users/example/Library/Logs/typeret",
+            "/Users/example/Library/Preferences/app.typeret.inputmethod.typeret.plist",
+        ],
+        "auxiliary cleanup paths mismatch: \(normalAuxURLs)"
+    )
+    let preservedAuxURLs = TyperetUninstallerCore.sharedAuxiliaryCleanupURLs(
+        homeDirectoryURL: home,
+        preserveSharedState: true
+    )
+    try expect(preservedAuxURLs.isEmpty, "shared logs/prefs must be preserved when alternate install exists")
+    try expect(
+        TyperetUninstallerCore.userConfigDirectoryURL(homeDirectoryURL: home).path == "/Users/example/.config/typeret",
+        "user config dir path mismatch"
+    )
+
+    try expect(
+        TyperetUninstallerCore.parseSystemUninstallWarnings(
+            stdout: "typeret uninstall-system: removed=/Library/Input Methods/TyperetInputMethod.app\ntyperet uninstall-system: warning=receipt stuck\n"
+        ) == ["receipt stuck"],
+        "system uninstall warnings should parse from stdout"
+    )
+    let expectedSibling = TyperetProcessIdentity(pid: 4242, startSec: 1_700_000_000, startUsec: 123_456)
+    try expect(
+        TyperetUninstallerCore.parseSystemUninstallSiblings(
+            stdout: "typeret uninstall-system: removed=/Library/Input Methods/TyperetInputMethod.app\ntyperet uninstall-system: sibling=4242:1700000000:123456\ntyperet uninstall-system: sibling=invalid\n"
+        ) == [expectedSibling],
+        "system uninstall siblings should parse valid pid:sec:usec tokens"
+    )
+
+    try expect(
+        TyperetUninstallerCore.isAdminCancellation(exitCode: 1, stderr: "execution error: ユーザーによってキャンセルされました。 (-128)"),
+        "Japanese (-128) stderr should be treated as cancellation"
+    )
+    try expect(
+        TyperetUninstallerCore.isAdminCancellation(exitCode: 1, stderr: "execution error: User canceled. (-128)"),
+        "English (-128) stderr should be treated as cancellation"
+    )
+    try expect(
+        !TyperetUninstallerCore.isAdminCancellation(exitCode: 1, stderr: "permission denied"),
+        "non-(-128) error must not be treated as cancellation"
+    )
+    try expect(
+        !TyperetUninstallerCore.isAdminCancellation(exitCode: 0, stderr: "(-128)"),
+        "exit code 0 must not be treated as cancellation"
+    )
+    try expect(
+        TyperetUninstallerCore.privilegedUninstallAppleScript.contains("--uninstall-system")
+            && TyperetUninstallerCore.privilegedUninstallAppleScript.contains("/Library/Input Methods/TyperetInputMethod.app/Contents/MacOS/TyperetInputMethod"),
+        "privileged AppleScript must invoke the hardcoded system executable with --uninstall-system"
+    )
+}
+
+try run("uninstaller removeItemSafelyIfPresent removes directories, skips missing paths, and rejects symlinks") {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("typeret-uninstall-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let missingURL = tempDir.appendingPathComponent("does-not-exist")
+    let removedMissing = try TyperetUninstallerCore.removeItemSafelyIfPresent(at: missingURL)
+    try expect(
+        removedMissing == false,
+        "missing path should return false cleanly"
+    )
+
+    let targetDir = tempDir.appendingPathComponent("real-dir", isDirectory: true)
+    try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+    try Data("hello".utf8).write(to: targetDir.appendingPathComponent("file.txt"))
+    let symlinkURL = tempDir.appendingPathComponent("evil-link")
+    try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetDir)
+
+    var rejectedSymlink = false
+    do {
+        _ = try TyperetUninstallerCore.removeItemSafelyIfPresent(at: symlinkURL)
+    } catch TyperetUninstallError.unexpectedSymlink {
+        rejectedSymlink = true
+    }
+    try expect(rejectedSymlink, "symlink must be rejected")
+    try expect(FileManager.default.fileExists(atPath: targetDir.path), "symlink target must remain intact")
+
+    let removedDir = try TyperetUninstallerCore.removeItemSafelyIfPresent(at: targetDir)
+    try expect(
+        removedDir == true,
+        "regular directory should be removed"
+    )
+    try expect(!FileManager.default.fileExists(atPath: targetDir.path), "regular directory must be gone after removal")
+}
+
+try run("system uninstall enforces root, exact path, symlink safety, receipt warning, and full cleanup") {
+    let systemURL = URL(fileURLWithPath: TyperetUninstallerCore.systemBundlePath, isDirectory: true)
+    let nonRootBackend = FakeSystemUninstallBackend(isRoot: false)
+    try expect(
+        TyperetUninstallerCore.runSystemUninstall(bundleURL: systemURL, backend: nonRootBackend) == .failure(.requiresRoot),
+        "non-root execution must fail with .requiresRoot"
+    )
+
+    let wrongURL = URL(fileURLWithPath: "/tmp/TyperetInputMethod.app", isDirectory: true)
+    let wrongPathBackend = FakeSystemUninstallBackend()
+    try expect(
+        TyperetUninstallerCore.runSystemUninstall(bundleURL: wrongURL, backend: wrongPathBackend) == .failure(.unsupportedBundlePath(wrongURL.path)),
+        "non-system path must be rejected"
+    )
+    try expect(wrongPathBackend.removedPaths.isEmpty, "rejected path must not remove anything")
+
+    let symlinkBackend = FakeSystemUninstallBackend(symlink: true)
+    try expect(
+        TyperetUninstallerCore.runSystemUninstall(bundleURL: systemURL, backend: symlinkBackend) == .failure(.unexpectedSymlink(systemURL.path)),
+        "symlink system bundle must be rejected"
+    )
+
+    let lateSibling = TyperetProcessIdentity(pid: 9876, startSec: 1_700_000_123, startUsec: 555)
+    let okBackend = FakeSystemUninstallBackend(snapshottedSiblings: [lateSibling])
+    let result = TyperetUninstallerCore.runSystemUninstall(bundleURL: systemURL, backend: okBackend)
+    try expect(
+        result == .success(
+            TyperetSystemUninstallReport(
+                removedPath: systemURL.path,
+                warnings: [],
+                siblingProcesses: [lateSibling]
+            )
+        ),
+        "expected clean success report with pre-unlink siblings, got: \(result)"
+    )
+    try expect(okBackend.snapshotBeforeRemove, "sibling snapshot must run before bundle removal")
+    try expect(okBackend.unregisteredPaths == [systemURL.path], "lsregister -u must run before removal")
+    try expect(okBackend.removedPaths == [systemURL.path], "system bundle must be removed")
+    try expect(okBackend.forgottenReceipts == [TyperetUninstallerCore.packageIdentifier], "pkg receipt must be forgotten")
+    try expect(okBackend.refreshedTIS, "TIS installed sources refresh must run")
+
+    let receiptWarnBackend = FakeSystemUninstallBackend(forgetReceiptResult: false)
+    let receiptWarnResult = TyperetUninstallerCore.runSystemUninstall(bundleURL: systemURL, backend: receiptWarnBackend)
+    if case .success(let report) = receiptWarnResult {
+        try expect(report.warnings.count == 1, "receipt failure must emit a partial-success warning")
+        try expect(
+            report.outputLines.contains(where: { $0.hasPrefix(TyperetUninstallerCore.warningLinePrefix) }),
+            "receipt warning must appear in CLI output lines"
+        )
+    } else {
+        throw TestFailure(message: "receipt forget failure after bundle removal should return partial-success report with warning")
+    }
+
+    let leftoverBackend = FakeSystemUninstallBackend(leaveBehindAfterRemove: true)
+    if case .failure(.removalFailed) = TyperetUninstallerCore.runSystemUninstall(bundleURL: systemURL, backend: leftoverBackend) {
+        // expected
+    } else {
+        throw TestFailure(message: "leftover bundle after remove must fail")
+    }
+}
+
 print("TyperetInputMethodCoreTests passed")
