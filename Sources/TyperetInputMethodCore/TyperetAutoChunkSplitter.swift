@@ -198,6 +198,27 @@ public enum TyperetBoundarySplitterPaths {
             .appendingPathComponent("Library/Application Support/typeret/boundary-splitter", isDirectory: true)
     }
 
+    public static func bundledModelDirectoryURL(bundle: Bundle = .main) -> URL? {
+        bundle.resourceURL?.appendingPathComponent("boundary-splitter", isDirectory: true)
+    }
+
+    public static func resolveModelDirectoryURL(
+        userModelDirectory: URL? = nil,
+        bundledModelDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let candidates: [URL?] = [
+            userModelDirectory ?? defaultModelDirectoryURL(fileManager: fileManager),
+            bundledModelDirectory ?? bundledModelDirectoryURL(),
+        ]
+        for candidate in candidates.compactMap({ $0 }) {
+            if hasRequiredModelFiles(in: candidate, fileManager: fileManager) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     public static func hasRequiredModelFiles(
         in directory: URL,
         fileManager: FileManager = .default

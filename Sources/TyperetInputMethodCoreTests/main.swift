@@ -1860,6 +1860,38 @@ try run("boundary splitter paths checks required MLX files and helper resolution
     fm.createFile(atPath: helperDir.appendingPathComponent("mlx.metallib").path, contents: Data())
     let resolved = TyperetBoundarySplitterPaths.resolveEngineExecutable(helperDirectory: helperDir)
     try expect(resolved?.standardizedFileURL == splitterBin.standardizedFileURL, "must resolve typeret-boundary-splitter")
+
+    let userDir = dir.appendingPathComponent("user-model", isDirectory: true)
+    let bundledDir = dir.appendingPathComponent("bundled-model", isDirectory: true)
+    try fm.createDirectory(at: userDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: bundledDir, withIntermediateDirectories: true)
+    try expect(
+        TyperetBoundarySplitterPaths.resolveModelDirectoryURL(
+            userModelDirectory: userDir,
+            bundledModelDirectory: bundledDir
+        ) == nil,
+        "must return nil when neither user nor bundled model exists"
+    )
+    for name in TyperetBoundarySplitterPaths.requiredFilenames {
+        try Data("b".utf8).write(to: bundledDir.appendingPathComponent(name))
+    }
+    try expect(
+        TyperetBoundarySplitterPaths.resolveModelDirectoryURL(
+            userModelDirectory: userDir,
+            bundledModelDirectory: bundledDir
+        )?.standardizedFileURL == bundledDir.standardizedFileURL,
+        "must fall back to bundled boundary-splitter model when user override is absent"
+    )
+    for name in TyperetBoundarySplitterPaths.requiredFilenames {
+        try Data("u".utf8).write(to: userDir.appendingPathComponent(name))
+    }
+    try expect(
+        TyperetBoundarySplitterPaths.resolveModelDirectoryURL(
+            userModelDirectory: userDir,
+            bundledModelDirectory: bundledDir
+        )?.standardizedFileURL == userDir.standardizedFileURL,
+        "must prefer user-local boundary-splitter model override when present"
+    )
 }
 
 try run("input session serializes auto chunks and Enter while preserving suffix and edit invalidation") {
@@ -3800,6 +3832,274 @@ try run("system uninstall enforces root, exact path, symlink safety, receipt war
         // expected
     } else {
         throw TestFailure(message: "leftover bundle after remove must fail")
+    }
+}
+
+try run("auto update configuration defaults to enabled and round-trips through config.json") {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("typeret-auto-update-cfg-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let configURL = tempDir.appendingPathComponent("config.json")
+    try expect(TyperetFTConfiguration().autoUpdateCheckEnabled == true, "autoUpdateCheckEnabled must default to true")
+
+    let legacyJSON = #"{"schema_version":1,"context":{"enabled":true}}"#
+    try Data(legacyJSON.utf8).write(to: configURL)
+    let loadedLegacy = try TyperetFTConfiguration.load(configURL: configURL)
+    try expect(loadedLegacy.autoUpdateCheckEnabled == true, "missing auto_update key must default to true")
+
+    let disabled = TyperetFTConfiguration(autoUpdateCheckEnabled: false)
+    try disabled.save(configURL: configURL)
+    let reloaded = try TyperetFTConfiguration.load(configURL: configURL)
+    try expect(reloaded.autoUpdateCheckEnabled == false, "autoUpdateCheckEnabled=false must persist")
+}
+
+try run("updater numeric and app version comparison handles semantic versions and same-version rebuilds") {
+    try expect(TyperetNumericVersion("0.1") == TyperetNumericVersion("0.1.0"), "trailing zero must compare equal")
+    try expect(TyperetNumericVersion("0.1.0")! < TyperetNumericVersion("0.1.1")!, "patch bump must be newer")
+    try expect(TyperetNumericVersion("0.2.0")! < TyperetNumericVersion("0.10.0")!, "numeric comparison must not be lexicographic")
+    try expect(TyperetNumericVersion("14.0")! <= TyperetNumericVersion("14.5.1")!, "OS version comparison")
+    try expect(TyperetNumericVersion("") == nil, "empty version must fail")
+    try expect(TyperetNumericVersion("1..0") == nil, "empty segment must fail")
+    try expect(TyperetNumericVersion("0.1.0-beta") == nil, "non-numeric segment must fail")
+
+    let v010a = TyperetAppVersion(shortVersion: "0.1.0", build: "20261231010000")!
+    let v010b = TyperetAppVersion(shortVersion: "0.1.0", build: "20261231020000")!
+    let v020a = TyperetAppVersion(shortVersion: "0.2.0", build: "20261230010000")!
+    try expect(v010a < v010b, "same shortVersion must compare build")
+    try expect(v010b < v020a, "higher shortVersion must win even with lower build")
+    try expect(v010a.displayVersion == "v0.1.0", "displayVersion formatting")
+}
+
+try run("updater download and manifest URL policy enforces HTTPS and strict allowlist") {
+    try expect(
+        TyperetUpdateDownloadPolicy.isAllowedManifestURL(TyperetUpdaterCore.defaultManifestURL),
+        "default manifest URL must be allowed"
+    )
+    try expect(
+        !TyperetUpdateDownloadPolicy.isAllowedManifestURL(URL(string: "http://typeret.app/updates/macos/latest.json")!),
+        "HTTP manifest URL must be rejected"
+    )
+    try expect(
+        !TyperetUpdateDownloadPolicy.isAllowedManifestURL(URL(string: "https://evil.example/updates/macos/latest.json")!),
+        "foreign manifest host must be rejected"
+    )
+
+    for allowed in [
+        "https://typeret.app/downloads/TyperetInputMethod-0.2.0.pkg",
+        "https://github.com/typeret/typeret/releases/download/v0.2.0/TyperetInputMethod-0.2.0.pkg",
+        "https://objects.githubusercontent.com/github-production-release-asset-123/foo.pkg",
+        "https://release-assets.githubusercontent.com/github-production-release-asset-123/foo.pkg"
+    ] {
+        try expect(
+            TyperetUpdateDownloadPolicy.isAllowedDownloadURL(URL(string: allowed)!),
+            "expected allowed download URL: \(allowed)"
+        )
+    }
+
+    for blocked in [
+        "http://github.com/typeret/typeret/releases/download/v0.2.0/TyperetInputMethod-0.2.0.pkg",
+        "https://github.com/attacker/typeret/releases/download/v0.2.0/TyperetInputMethod-0.2.0.pkg",
+        "https://typeret.app:8443/downloads/TyperetInputMethod-0.2.0.pkg",
+        "https://user:pass@typeret.app/downloads/TyperetInputMethod-0.2.0.pkg",
+        "https://evil.example/TyperetInputMethod-0.2.0.pkg",
+        "file:///tmp/TyperetInputMethod-0.2.0.pkg"
+    ] {
+        try expect(
+            !TyperetUpdateDownloadPolicy.isAllowedDownloadURL(URL(string: blocked)!),
+            "expected blocked download URL: \(blocked)"
+        )
+    }
+
+    try expect(
+        TyperetUpdateDownloadPolicy.isAllowedReleaseNotesURL(URL(string: "https://github.com/typeret/typeret/releases/tag/v0.2.0")!),
+        "typeret GitHub release tag URL must be allowed"
+    )
+    try expect(
+        !TyperetUpdateDownloadPolicy.isAllowedReleaseNotesURL(URL(string: "https://evil.example/phish")!),
+        "foreign release notes URL must be rejected"
+    )
+}
+
+try run("updater manifest parsing, decision evaluation, and private state persistence work end-to-end") {
+    let sha = String(repeating: "a", count: 64)
+    let rawJSON = """
+    {
+      "schema_version": 1,
+      "version": "0.2.0",
+      "build": "20270105120000",
+      "min_macos": "14.0",
+      "published_at": "2027-01-05T12:00:00Z",
+      "url": "https://github.com/typeret/typeret/releases/download/v0.2.0/TyperetInputMethod-0.2.0.pkg",
+      "sha256": "\(sha.uppercased())",
+      "size": 17184628,
+      "release_notes": "- 変換速度を改善\\n- 自動アップデート対応",
+      "release_notes_url": "https://github.com/typeret/typeret/releases/tag/v0.2.0"
+    }
+    """
+    let manifest = try TyperetUpdateManifest.parse(data: Data(rawJSON.utf8))
+    try expect(manifest.version == "0.2.0", "parsed version")
+    try expect(manifest.build == "20270105120000", "parsed build")
+    try expect(manifest.sha256 == sha, "sha256 must normalize to lowercase")
+    try expect(manifest.safePackageFilename == "TyperetInputMethod-0.2.0.pkg", "safe filename")
+    try expect(manifest.singleLineReleaseNotesSummary == "変換速度を改善", "first bullet line summary")
+
+    let current = TyperetAppVersion(shortVersion: "0.1.0", build: "20261231015928")!
+    let macOS14 = TyperetNumericVersion("14.5.0")!
+    let macOS13 = TyperetNumericVersion("13.6.0")!
+    var state = TyperetUpdateState()
+
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: current,
+            currentOSVersion: macOS14,
+            state: state,
+            manual: false
+        ) == .updateAvailable(manifest: manifest, shouldPresentBanner: true),
+        "first auto check should present banner"
+    )
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: current,
+            currentOSVersion: macOS13,
+            state: state,
+            manual: true
+        ) == .unsupportedOS(manifest: manifest),
+        "older macOS must return .unsupportedOS"
+    )
+
+    state.markBannerNotified(for: manifest)
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: current,
+            currentOSVersion: macOS14,
+            state: state,
+            manual: false
+        ) == .updateAvailable(manifest: manifest, shouldPresentBanner: false),
+        "already-notified version must not re-present banner"
+    )
+
+    state.markSkipped(manifest)
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: current,
+            currentOSVersion: macOS14,
+            state: state,
+            manual: false
+        ) == .skipped(manifest: manifest),
+        "skipped version must be suppressed in auto check"
+    )
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: current,
+            currentOSVersion: macOS14,
+            state: state,
+            manual: true
+        ) == .updateAvailable(manifest: manifest, shouldPresentBanner: false),
+        "manual check must still surface skipped version without banner"
+    )
+
+    let sameOrNewer = TyperetAppVersion(shortVersion: "0.2.0", build: "20270105120000")!
+    try expect(
+        TyperetUpdaterCore.evaluate(
+            manifest: manifest,
+            currentVersion: sameOrNewer,
+            currentOSVersion: macOS14,
+            state: state,
+            manual: true
+        ) == .upToDate,
+        "matching version+build must be upToDate"
+    )
+
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("typeret-update-state-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let stateURL = tempDir.appendingPathComponent("update-state.json")
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    state.lastCheckedAt = now
+    try state.save(stateURL: stateURL)
+    let loadedState = TyperetUpdateState.load(stateURL: stateURL)
+    try expect(loadedState.skippedVersion == "0.2.0", "skippedVersion persisted")
+    try expect(loadedState.notifiedBannerBuild == "20270105120000", "notifiedBannerBuild persisted")
+    try expect(!loadedState.shouldAutoCheck(now: now.addingTimeInterval(3600)), "should not re-check within 24h")
+    try expect(loadedState.shouldAutoCheck(now: now.addingTimeInterval(24 * 60 * 60 + 1)), "should re-check after 24h")
+}
+
+try run("updater signature, notarization, and Distribution anti-replay verifiers enforce strict checks") {
+    let validPkgutilOutput = """
+    Package "TyperetInputMethod-0.2.0.pkg":
+       Status: signed by a developer certificate issued by Apple for distribution
+       Notarization: trusted by the Apple notary service
+       Signed with a trusted timestamp on: 2027-01-05 12:00:00 +0000
+       Certificate Chain:
+        1. Developer ID Installer: Kazunori Kajihiro (KC79NZSUM4)
+           Expires: 2031-01-01 00:00:00 +0000
+        2. Developer ID Certification Authority
+           Expires: 2031-09-17 00:00:00 +0000
+        3. Apple Root CA
+           Expires: 2035-02-09 21:40:36 +0000
+    """
+    if case .success = TyperetUpdaterCore.verifyPkgutilSignatureOutput(validPkgutilOutput, exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "valid Developer ID Installer signature must pass")
+    }
+
+    let wrongTeamOutput = validPkgutilOutput.replacingOccurrences(of: "(KC79NZSUM4)", with: "(EVILTEAM99)")
+    if case .failure(.invalidSignature) = TyperetUpdaterCore.verifyPkgutilSignatureOutput(wrongTeamOutput, exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "wrong Team ID must be rejected")
+    }
+
+    let validSpctl = "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Notarized Developer ID\norigin=Developer ID Installer: Kazunori Kajihiro (KC79NZSUM4)\n"
+    if case .success = TyperetUpdaterCore.verifySpctlAssessmentOutput(validSpctl, exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "Notarized Developer ID spctl output must pass")
+    }
+    if case .failure(.notarizationRequired) = TyperetUpdaterCore.verifySpctlAssessmentOutput("pkg: accepted\nsource=Developer ID\n", exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "non-notarized spctl output must be rejected")
+    }
+
+    let validDistribution = """
+    <?xml version="1.0" encoding="utf-8"?>
+    <installer-gui-script minSpecVersion="2">
+      <pkg-ref id="app.typeret.inputmethod.typeret" version="0.2.0">#TyperetInputMethod-component.pkg</pkg-ref>
+      <pkg-ref id="app.typeret.inputmethod.typeret">
+        <bundle-version>
+          <bundle CFBundleShortVersionString="0.2.0" CFBundleVersion="20270105120000" id="app.typeret.inputmethod.typeret" path="Library/Input Methods/TyperetInputMethod.app"/>
+        </bundle-version>
+      </pkg-ref>
+    </installer-gui-script>
+    """
+    if case .success = TyperetUpdaterCore.verifyDistributionXML(
+        Data(validDistribution.utf8),
+        expectedVersion: "0.2.0",
+        expectedBuild: "20270105120000"
+    ) {
+        // expected
+    } else {
+        throw TestFailure(message: "matching Distribution XML version and build must pass")
+    }
+    if case .failure(.packageMetadataMismatch) = TyperetUpdaterCore.verifyDistributionXML(
+        Data(validDistribution.utf8),
+        expectedVersion: "0.2.0",
+        expectedBuild: "20270106000000"
+    ) {
+        // expected anti-replay rejection
+    } else {
+        throw TestFailure(message: "mismatched Distribution build must fail anti-replay check")
     }
 }
 

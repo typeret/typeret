@@ -313,6 +313,13 @@ def main() -> None:
         for required_notice in ("mlx-swift", "Apple Inc.", "Niels Lohmann", "SB Intuitions", "Apache License"):
             if required_notice not in third_party_licenses:
                 fail(f"Payload app THIRD_PARTY_LICENSES.txt is missing notice: {required_notice}")
+        splitter_model_dir = app_path / "Contents/Resources/boundary-splitter"
+        for model_name in ("mlx_splitter.safetensors", "mlx_splitter_meta.json", "tokenizer.json"):
+            model_file = splitter_model_dir / model_name
+            if not model_file.is_file():
+                fail(f"Payload app is missing Contents/Resources/boundary-splitter/{model_name}")
+            if model_file.stat().st_size <= 0:
+                fail(f"Payload app boundary-splitter file is empty: {model_name}")
         if (payload / "Library/Input Methods/TyperetIMEProbe.app").exists():
             fail("Payload must not include TyperetIMEProbe.app")
         if any(payload.glob("Applications/*")):

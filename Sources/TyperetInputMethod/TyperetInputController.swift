@@ -275,7 +275,6 @@ final class TyperetInputController: IMKInputController {
     private var boundarySplitToken: UInt64 = 0
     private var slowClient: TyperetFTClient?
     private let userDictionaryStore = TyperetUserDictionaryStore.shared
-    private var settingsWindowController: TyperetSettingsWindowController?
     private let editingContextReader = TyperetEditingContextReader()
     private lazy var contextCollector = TyperetContextCollector(reader: editingContextReader)
     private var activeCompositionID: String?
@@ -565,6 +564,23 @@ final class TyperetInputController: IMKInputController {
 
         menu.addItem(.separator())
 
+        let updateItem: NSMenuItem
+        if let available = TyperetUpdateController.shared.availableManifest {
+            updateItem = NSMenuItem(
+                title: "アップデートが利用可能 (v\(available.version))…",
+                action: #selector(openAvailableUpdate(_:)),
+                keyEquivalent: ""
+            )
+        } else {
+            updateItem = NSMenuItem(
+                title: "アップデートを確認…",
+                action: #selector(checkForUpdatesFromMenu(_:)),
+                keyEquivalent: ""
+            )
+        }
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         let onboardingItem = NSMenuItem(
             title: "セットアップガイド…",
             action: #selector(openOnboarding(_:)),
@@ -576,17 +592,25 @@ final class TyperetInputController: IMKInputController {
     }
 
     @objc private func openSettings(_ sender: Any?) {
-        if settingsWindowController == nil {
-            settingsWindowController = TyperetSettingsWindowController()
-        }
-        settingsWindowController?.showWindow(sender, selecting: .general)
+        TyperetSettingsWindowController.shared.showWindow(sender, selecting: .general)
     }
 
     @objc private func openUserDictionary(_ sender: Any?) {
-        if settingsWindowController == nil {
-            settingsWindowController = TyperetSettingsWindowController()
-        }
-        settingsWindowController?.showWindow(sender, selecting: .userDictionary)
+        TyperetSettingsWindowController.shared.showWindow(sender, selecting: .userDictionary)
+    }
+
+    @objc private func checkForUpdatesFromMenu(_ sender: Any?) {
+        TyperetSettingsWindowController.shared.showWindow(sender, selecting: .general)
+        TyperetUpdateController.shared.checkForUpdates(manual: true)
+    }
+
+    @objc private func openAvailableUpdate(_ sender: Any?) {
+        TyperetSettingsWindowController.shared.showWindow(sender, selecting: .general)
+    }
+
+    private func notifyBannersTypingActive(_ active: Bool) {
+        TyperetAutoDictionaryBannerController.shared.setTypingActive(active)
+        TyperetUpdateBannerController.shared.setTypingActive(active)
     }
 
     @objc private func openOnboarding(_ sender: Any?) {
@@ -1093,7 +1117,7 @@ final class TyperetInputController: IMKInputController {
         activeCompositionID = nil
         editingContextReplacementSnapshot = nil
         hasCompositionMarkedText = false
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+        notifyBannersTypingActive(false)
         return true
     }
 
@@ -1120,7 +1144,7 @@ final class TyperetInputController: IMKInputController {
         activeCompositionID = nil
         editingContextReplacementSnapshot = nil
         hasCompositionMarkedText = false
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+        notifyBannersTypingActive(false)
         return true
     }
 
@@ -1649,7 +1673,7 @@ final class TyperetInputController: IMKInputController {
                         self.activeCompositionID = nil
                         self.editingContextReplacementSnapshot = nil
                         self.updateMarkedText(client: currentClient)
-                        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+                        self.notifyBannersTypingActive(false)
                         return
                     }
                     self.editingContextReplacementSnapshot = nil
@@ -1748,7 +1772,7 @@ final class TyperetInputController: IMKInputController {
             activeCompositionID = nil
             editingContextReplacementSnapshot = nil
             updateMarkedText(client: client)
-            TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+            notifyBannersTypingActive(false)
             return
         }
         editingContextReplacementSnapshot = nil
@@ -1921,7 +1945,7 @@ final class TyperetInputController: IMKInputController {
         } else {
             hasCompositionMarkedText = false
         }
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+        notifyBannersTypingActive(false)
     }
 
     @discardableResult
@@ -1948,7 +1972,7 @@ final class TyperetInputController: IMKInputController {
         activeCompositionID = nil
         editingContextReplacementSnapshot = nil
         hasCompositionMarkedText = false
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+        notifyBannersTypingActive(false)
         return true
     }
 
@@ -1993,7 +2017,7 @@ final class TyperetInputController: IMKInputController {
         activeCompositionID = nil
         editingContextReplacementSnapshot = nil
         hasCompositionMarkedText = false
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(false)
+        notifyBannersTypingActive(false)
         return true
     }
 
@@ -2317,7 +2341,7 @@ final class TyperetInputController: IMKInputController {
         insertedText: String?,
         client: Any!
     ) {
-        TyperetAutoDictionaryBannerController.shared.setTypingActive(!afterRaw.isEmpty)
+        notifyBannersTypingActive(!afterRaw.isEmpty)
         let isRedacted = shouldRedactInputLog(client: client)
         var data: [String: Any] = [
             "operation": operation,

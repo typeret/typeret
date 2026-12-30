@@ -29,6 +29,7 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
     public var prewarmEnabled: Bool
     public var autoChunkEnabled: Bool
     public var autoDictionaryEnabled: Bool
+    public var autoUpdateCheckEnabled: Bool
 
     public init(
         contextEnabled: Bool = true,
@@ -36,7 +37,8 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         screenTermsDebugLog: Bool = false,
         prewarmEnabled: Bool = true,
         autoChunkEnabled: Bool = true,
-        autoDictionaryEnabled: Bool = true
+        autoDictionaryEnabled: Bool = true,
+        autoUpdateCheckEnabled: Bool = true
     ) {
         self.contextEnabled = contextEnabled
         self.screenTermsEnabled = screenTermsEnabled
@@ -44,6 +46,7 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         self.prewarmEnabled = prewarmEnabled
         self.autoChunkEnabled = autoChunkEnabled
         self.autoDictionaryEnabled = autoDictionaryEnabled
+        self.autoUpdateCheckEnabled = autoUpdateCheckEnabled
     }
 
     public var effectiveBaseURL: URL {
@@ -78,13 +81,16 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         let autoChunkEnabled = (autoChunk?["enabled"] as? Bool) ?? true
         let autoDictionary = object["auto_dictionary"] as? [String: Any]
         let autoDictionaryEnabled = (autoDictionary?["enabled"] as? Bool) ?? true
+        let autoUpdate = object["auto_update"] as? [String: Any]
+        let autoUpdateCheckEnabled = (autoUpdate?["enabled"] as? Bool) ?? true
         return TyperetFTConfiguration(
             contextEnabled: contextEnabled,
             screenTermsEnabled: screenTermsEnabled,
             screenTermsDebugLog: screenTermsDebugLog,
             prewarmEnabled: prewarmEnabled,
             autoChunkEnabled: autoChunkEnabled,
-            autoDictionaryEnabled: autoDictionaryEnabled
+            autoDictionaryEnabled: autoDictionaryEnabled,
+            autoUpdateCheckEnabled: autoUpdateCheckEnabled
         )
     }
 
@@ -104,7 +110,8 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
             ],
             "prewarm": ["enabled": prewarmEnabled],
             "auto_chunk": ["enabled": autoChunkEnabled],
-            "auto_dictionary": ["enabled": autoDictionaryEnabled]
+            "auto_dictionary": ["enabled": autoDictionaryEnabled],
+            "auto_update": ["enabled": autoUpdateCheckEnabled]
         ]
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try Self.writePrivateFileAtomically(data, to: configURL, fileManager: fileManager)

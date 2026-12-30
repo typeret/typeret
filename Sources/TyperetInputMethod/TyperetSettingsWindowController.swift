@@ -172,6 +172,8 @@ final class TyperetSettingsWindowController: NSWindowController,
     NSTableViewDelegate,
     NSSearchFieldDelegate {
 
+    static let shared = TyperetSettingsWindowController()
+
     enum Tab: String {
         case general = "general"
         case userDictionary = "user_dictionary"
@@ -220,6 +222,12 @@ final class TyperetSettingsWindowController: NSWindowController,
     private let prewarmCheckbox = NSButton(checkboxWithTitle: "コンテキスト先読み (Prewarm)", target: nil, action: nil)
     private let autoChunkCheckbox = NSButton(checkboxWithTitle: "長文を自動分割変換（境界判定のみローカル）", target: nil, action: nil)
     private let autoDictionaryCheckbox = NSButton(checkboxWithTitle: "未知の英字固有語を検出して辞書登録を提案", target: nil, action: nil)
+    private let autoUpdateCheckCheckbox = NSButton(checkboxWithTitle: "アップデートを自動で確認", target: nil, action: nil)
+    private let updateVersionLabel = NSTextField(labelWithString: "")
+    private let updateStatusLabel = NSTextField(labelWithString: "")
+    private let updateActionButton = NSButton(title: "アップデートを確認", target: nil, action: nil)
+    private let updateReleaseNotesButton = NSButton(title: "リリースノート", target: nil, action: nil)
+    private let updateSkipButton = NSButton(title: "スキップ", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
     private let cancelButton = NSButton(title: "キャンセル", target: nil, action: nil)
     private let saveButton = NSButton(title: "保存", target: nil, action: nil)
@@ -231,6 +239,7 @@ final class TyperetSettingsWindowController: NSWindowController,
     private var isUninstalling = false
     private var dictionaryObserver: NSObjectProtocol?
     private var suggestionsObserver: NSObjectProtocol?
+    private var updateStateObserver: NSObjectProtocol?
     private var windowKeyObserver: NSObjectProtocol?
     private var appActiveObserver: NSObjectProtocol?
 
@@ -259,13 +268,13 @@ final class TyperetSettingsWindowController: NSWindowController,
 
     init() {
         let window = TyperetSettingsWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 570),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "typeret 設定"
-        window.minSize = NSSize(width: 580, height: 480)
+        window.minSize = NSSize(width: 580, height: 530)
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -292,6 +301,15 @@ final class TyperetSettingsWindowController: NSWindowController,
                 self?.reloadPendingSuggestions()
             }
         }
+        updateStateObserver = NotificationCenter.default.addObserver(
+            forName: TyperetUpdateController.stateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshUpdateControls()
+            }
+        }
         windowKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: window,
@@ -299,6 +317,7 @@ final class TyperetSettingsWindowController: NSWindowController,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateScreenTermsControls()
+                self?.refreshUpdateControls()
             }
         }
         appActiveObserver = NotificationCenter.default.addObserver(
@@ -308,6 +327,7 @@ final class TyperetSettingsWindowController: NSWindowController,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateScreenTermsControls()
+                self?.refreshUpdateControls()
             }
         }
     }
@@ -318,6 +338,9 @@ final class TyperetSettingsWindowController: NSWindowController,
         }
         if let suggestionsObserver {
             NotificationCenter.default.removeObserver(suggestionsObserver)
+        }
+        if let updateStateObserver {
+            NotificationCenter.default.removeObserver(updateStateObserver)
         }
         if let windowKeyObserver {
             NotificationCenter.default.removeObserver(windowKeyObserver)
@@ -484,6 +507,67 @@ final class TyperetSettingsWindowController: NSWindowController,
             accessibilityTitle: "未知の英字固有語の自動辞書提案"
         )
 
+        autoUpdateCheckCheckbox.toolTip = "バックグラウンドで 1 日 1 回新しいバージョンを確認します（ダウンロードとインストールは承認後に実行します）"
+
+        updateVersionLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        updateVersionLabel.textColor = .labelColor
+
+        updateStatusLabel.font = .systemFont(ofSize: 11.5)
+        updateStatusLabel.textColor = .secondaryLabelColor
+        updateStatusLabel.lineBreakMode = .byTruncatingTail
+        updateStatusLabel.maximumNumberOfLines = 2
+        updateStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        updateActionButton.target = self
+        updateActionButton.action = #selector(handleUpdateAction(_:))
+        updateActionButton.bezelStyle = .rounded
+        updateActionButton.controlSize = .small
+
+        updateReleaseNotesButton.target = self
+        updateReleaseNotesButton.action = #selector(openUpdateReleaseNotes(_:))
+        updateReleaseNotesButton.isBordered = false
+        updateReleaseNotesButton.font = .systemFont(ofSize: 11.5)
+        updateReleaseNotesButton.contentTintColor = .linkColor
+        updateReleaseNotesButton.isHidden = true
+
+        updateSkipButton.target = self
+        updateSkipButton.action = #selector(skipAvailableUpdate(_:))
+        updateSkipButton.isBordered = false
+        updateSkipButton.font = .systemFont(ofSize: 11.5)
+        updateSkipButton.contentTintColor = .secondaryLabelColor
+        updateSkipButton.isHidden = true
+
+        let updateIndentSpacer = NSView()
+        updateIndentSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let updateActionSpacer = NSView()
+        let updateControlsRow = NSStackView(views: [
+            updateIndentSpacer,
+            updateVersionLabel,
+            updateActionButton,
+            updateReleaseNotesButton,
+            updateSkipButton,
+            updateActionSpacer
+        ])
+        updateControlsRow.orientation = .horizontal
+        updateControlsRow.alignment = .centerY
+        updateControlsRow.spacing = 8
+
+        let updateStatusIndentSpacer = NSView()
+        updateStatusIndentSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let updateStatusRow = NSStackView(views: [updateStatusIndentSpacer, updateStatusLabel])
+        updateStatusRow.orientation = .horizontal
+        updateStatusRow.alignment = .top
+        updateStatusRow.spacing = 6
+
+        let updateGroup = NSStackView(views: [
+            autoUpdateCheckCheckbox,
+            updateControlsRow,
+            updateStatusRow
+        ])
+        updateGroup.orientation = .vertical
+        updateGroup.alignment = .leading
+        updateGroup.spacing = 5
+
         let faqLinkButton = makeWebLinkButton(title: "FAQ", action: #selector(openFAQPage(_:)))
         let privacyLinkButton = makeWebLinkButton(title: "プライバシー", action: #selector(openPrivacyPage(_:)))
         let termsLinkButton = makeWebLinkButton(title: "利用規約", action: #selector(openTermsPage(_:)))
@@ -532,6 +616,7 @@ final class TyperetSettingsWindowController: NSWindowController,
             prewarmRow,
             autoChunkRow,
             autoDictionaryRow,
+            updateGroup,
             legalLinksStack,
             footerStack
         ])
@@ -546,6 +631,9 @@ final class TyperetSettingsWindowController: NSWindowController,
             rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
             rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
             accessibilityStatusStack.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor),
+            updateGroup.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            updateControlsRow.widthAnchor.constraint(equalTo: updateGroup.widthAnchor),
+            updateStatusRow.widthAnchor.constraint(equalTo: updateGroup.widthAnchor),
             legalLinksStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             linksSpacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 12),
             footerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
@@ -882,6 +970,7 @@ final class TyperetSettingsWindowController: NSWindowController,
 
     private func setUninstallBusyUI(_ busy: Bool) {
         uninstallButton.isEnabled = !busy
+        updateActionButton.isEnabled = !busy
         saveButton.isEnabled = !busy
         cancelButton.isEnabled = !busy
         if busy {
@@ -1033,9 +1122,126 @@ final class TyperetSettingsWindowController: NSWindowController,
         prewarmCheckbox.state = configuration.prewarmEnabled ? .on : .off
         autoChunkCheckbox.state = configuration.autoChunkEnabled ? .on : .off
         autoDictionaryCheckbox.state = configuration.autoDictionaryEnabled ? .on : .off
+        autoUpdateCheckCheckbox.state = configuration.autoUpdateCheckEnabled ? .on : .off
         statusLabel.stringValue = ""
         updateScreenTermsControls()
+        refreshUpdateControls()
         reloadDictionary(clearFeedback: true)
+    }
+
+    @objc private func handleUpdateAction(_ sender: Any?) {
+        let updater = TyperetUpdateController.shared
+        switch updater.state {
+        case .downloading:
+            updater.cancelDownload()
+        case .available(let manifest):
+            updater.downloadAndOpenInstaller(for: manifest)
+        case .installerOpened(let manifest, let packageURL):
+            updater.reopenInstallerOrRedownload(manifest: manifest, packageURL: packageURL)
+        case .failed(_, let manifest?):
+            updater.downloadAndOpenInstaller(for: manifest)
+        case .idle, .upToDate, .unsupportedOS, .failed(_, nil):
+            updater.checkForUpdates(manual: true)
+        case .checking, .verifying:
+            break
+        }
+    }
+
+    @objc private func openUpdateReleaseNotes(_ sender: Any?) {
+        guard let url = TyperetUpdateController.shared.availableManifest?.releaseNotesURL,
+              TyperetUpdateDownloadPolicy.isAllowedReleaseNotesURL(url)
+        else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func skipAvailableUpdate(_ sender: Any?) {
+        guard let manifest = TyperetUpdateController.shared.availableManifest else { return }
+        TyperetUpdateController.shared.skipUpdate(manifest)
+    }
+
+    private func refreshUpdateControls() {
+        let updater = TyperetUpdateController.shared
+        let current = updater.currentAppVersion
+        updateVersionLabel.stringValue = "現在のバージョン: \(current.displayVersion)"
+        updateActionButton.bezelColor = nil
+        updateActionButton.isEnabled = !isUninstalling
+        updateReleaseNotesButton.isHidden = true
+        updateSkipButton.isHidden = true
+
+        switch updater.state {
+        case .idle:
+            updateActionButton.title = "アップデートを確認"
+            if updater.isDevelopmentBuild {
+                updateStatusLabel.stringValue = "開発ビルドでは自動確認を行いません（手動確認は可能です）"
+            } else {
+                updateStatusLabel.stringValue = ""
+            }
+            updateStatusLabel.textColor = .secondaryLabelColor
+
+        case .checking:
+            updateActionButton.title = "確認中…"
+            updateActionButton.isEnabled = false
+            updateStatusLabel.stringValue = "最新バージョンを確認しています…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+
+        case .upToDate:
+            updateActionButton.title = "アップデートを確認"
+            updateStatusLabel.stringValue = "最新バージョンです"
+            updateStatusLabel.textColor = .systemGreen
+
+        case .available(let manifest):
+            updateActionButton.title = "v\(manifest.version) にアップデート…"
+            updateActionButton.bezelColor = .controlAccentColor
+            updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
+            updateSkipButton.isHidden = false
+            if let summary = manifest.singleLineReleaseNotesSummary {
+                updateStatusLabel.stringValue = "v\(manifest.version) が利用可能です — \(summary)"
+            } else {
+                updateStatusLabel.stringValue = "v\(manifest.version) が利用可能です（署名検証後に標準インストーラを開きます）"
+            }
+            updateStatusLabel.textColor = .controlAccentColor
+
+        case .downloading(let manifest, let progress):
+            updateActionButton.title = "キャンセル"
+            updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
+            if let progress {
+                let percent = Int((progress * 100.0).rounded())
+                updateStatusLabel.stringValue = "v\(manifest.version) をダウンロード中… (\(percent)%)"
+            } else {
+                updateStatusLabel.stringValue = "v\(manifest.version) をダウンロード中…"
+            }
+            updateStatusLabel.textColor = .secondaryLabelColor
+
+        case .verifying(let manifest):
+            updateActionButton.title = "検証中…"
+            updateActionButton.isEnabled = false
+            updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
+            updateStatusLabel.stringValue = "v\(manifest.version) の SHA-256・Developer ID 署名・公証を検証しています…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+
+        case .installerOpened(let manifest, _):
+            updateActionButton.title = "インストーラを再表示"
+            updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
+            updateStatusLabel.stringValue = "v\(manifest.version) のインストーラを開きました。画面の案内に従って完了してください。"
+            updateStatusLabel.textColor = .systemGreen
+
+        case .unsupportedOS(let manifest):
+            updateActionButton.title = "アップデートを確認"
+            updateStatusLabel.stringValue = "v\(manifest.version) は macOS \(manifest.minMacOS) 以降が必要です"
+            updateStatusLabel.textColor = .systemOrange
+
+        case .failed(let message, let manifest):
+            if let manifest {
+                updateActionButton.title = "v\(manifest.version) を再試行"
+                updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
+            } else {
+                updateActionButton.title = "アップデートを確認"
+            }
+            updateStatusLabel.stringValue = message
+            updateStatusLabel.textColor = .systemRed
+        }
     }
 
     @objc private func save(_ sender: Any?) {
@@ -1047,7 +1253,8 @@ final class TyperetSettingsWindowController: NSWindowController,
                 screenTermsDebugLog: TyperetLogger.persistsLogsToDisk && screenTermsDebugLogCheckbox.state == .on,
                 prewarmEnabled: prewarmCheckbox.state == .on,
                 autoChunkEnabled: autoChunkCheckbox.state == .on,
-                autoDictionaryEnabled: autoDictionaryCheckbox.state == .on
+                autoDictionaryEnabled: autoDictionaryCheckbox.state == .on,
+                autoUpdateCheckEnabled: autoUpdateCheckCheckbox.state == .on
             )
             try configuration.save()
             TyperetLogger.shared.logScreenTerms = configuration.screenTermsEnabled && configuration.screenTermsDebugLog

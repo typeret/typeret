@@ -52,6 +52,7 @@ final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
         if let configuration = try? TyperetFTConfiguration.load(), configuration.autoChunkEnabled {
             TyperetBoundarySplitterClient.shared.warmupIfAvailable()
         }
+        TyperetUpdateController.shared.startBackgroundSchedulerIfNeeded()
         TyperetLogger.shared.info(
             event: "app.started",
             component: "app",
@@ -65,6 +66,7 @@ final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if !onboardingMode {
+            TyperetUpdateController.shared.stop()
             TyperetBoundarySplitterClient.shared.stop()
         }
     }

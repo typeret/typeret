@@ -42,7 +42,8 @@ final class TyperetBoundarySplitterClient: @unchecked Sendable {
     #endif
 
     var modelDirectoryURL: URL {
-        TyperetBoundarySplitterPaths.defaultModelDirectoryURL()
+        TyperetBoundarySplitterPaths.resolveModelDirectoryURL()
+            ?? TyperetBoundarySplitterPaths.defaultModelDirectoryURL()
     }
 
     var isAvailable: Bool {

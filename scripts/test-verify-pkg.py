@@ -113,6 +113,11 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
     (app / "Contents/Resources/typeret-terms-lexicon.json").write_text(
         '{"ja_common_c":[],"ja_common_a":[],"ja_proper":[]}\n', encoding="utf-8"
     )
+    splitter_model_dir = app / "Contents/Resources/boundary-splitter"
+    splitter_model_dir.mkdir(parents=True)
+    (splitter_model_dir / "mlx_splitter.safetensors").write_bytes(b"safetensors")
+    (splitter_model_dir / "mlx_splitter_meta.json").write_text('{"trigger_len":30}\n', encoding="utf-8")
+    (splitter_model_dir / "tokenizer.json").write_text('{"version":"1.0"}\n', encoding="utf-8")
     plist = {
         "CFBundleIdentifier": APP_BUNDLE_ID,
         "CFBundleShortVersionString": version,
@@ -492,6 +497,16 @@ class VerifyPackageTests(unittest.TestCase):
 
         self.make_variant(bad_third_party_license)
         self.assert_fails("THIRD_PARTY_LICENSES.txt is missing notice")
+
+        self.make_variant(
+            lambda d: (app(d) / "Contents/Resources/boundary-splitter/mlx_splitter.safetensors").unlink()
+        )
+        self.assert_fails("missing Contents/Resources/boundary-splitter/mlx_splitter.safetensors")
+
+        self.make_variant(
+            lambda d: (app(d) / "Contents/Resources/boundary-splitter/tokenizer.json").write_bytes(b"")
+        )
+        self.assert_fails("boundary-splitter file is empty: tokenizer.json")
 
         def probe_present(d: Path):
             probe = d / "component.pkg/Payload/Library/Input Methods/TyperetIMEProbe.app"

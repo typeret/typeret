@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PACKAGE_DIR="$ROOT_DIR"
 CONFIGURATION="${CONFIGURATION:-release}"
 DEV_BUILD="${TYPERET_DEV_BUILD:-1}"
+APP_VERSION="${TYPERET_APP_VERSION:-0.1.0}"
 BUILD_VERSION="${TYPERET_BUILD_VERSION:-$(date +%Y%m%d%H%M%S)}"
 IME_BUILD_DIR="${TYPERET_IME_BUILD_DIR:-/tmp/typeret-input-method-build}"
 DEFAULT_CODESIGN_IDENTITY="typeret Local Code Signing"
@@ -12,6 +13,8 @@ CODESIGN_IDENTITY="${TYPERET_CODESIGN_IDENTITY:-$DEFAULT_CODESIGN_IDENTITY}"
 CODESIGN_KEYCHAIN="${TYPERET_CODESIGN_KEYCHAIN:-}"
 CODESIGN_STRICT="${TYPERET_CODESIGN_STRICT:-0}"
 CODESIGN_HARDENED_RUNTIME="${TYPERET_CODESIGN_HARDENED_RUNTIME:-auto}"
+BUNDLE_SPLITTER_MODEL="${TYPERET_BUNDLE_SPLITTER_MODEL:-auto}"
+SPLITTER_MODEL_DIR="${TYPERET_BOUNDARY_SPLITTER_MODEL_DIR:-}"
 
 case "$DEV_BUILD" in
   1)
@@ -87,6 +90,66 @@ cp "$STATIC_DICTIONARY_LICENSE_SRC" "$IME_APP/Contents/Resources/typeret-static-
 cp "$THIRD_PARTY_LICENSES_SRC" "$IME_APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
 cp "$TERMS_LEXICON_SRC" "$IME_APP/Contents/Resources/typeret-terms-lexicon.json"
 chmod 755 "$IME_APP/Contents/MacOS/TyperetInputMethod" "$IME_APP/Contents/MacOS/typeret-boundary-splitter"
+
+should_bundle_splitter_model=0
+case "$BUNDLE_SPLITTER_MODEL" in
+  auto)
+    if [ "$DEV_BUILD" = "0" ]; then
+      should_bundle_splitter_model=1
+    fi
+    ;;
+  1|true|yes)
+    should_bundle_splitter_model=1
+    ;;
+  0|false|no)
+    should_bundle_splitter_model=0
+    ;;
+  *)
+    echo "error: invalid TYPERET_BUNDLE_SPLITTER_MODEL=$BUNDLE_SPLITTER_MODEL (expected auto, 0, or 1)" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$should_bundle_splitter_model" = "1" ]; then
+  has_splitter_model_files() {
+    local dir="$1"
+    [ -f "$dir/mlx_splitter.safetensors" ] \
+      && [ -f "$dir/mlx_splitter_meta.json" ] \
+      && [ -f "$dir/tokenizer.json" ]
+  }
+
+  resolved_splitter_model_dir=""
+  if [ -n "$SPLITTER_MODEL_DIR" ]; then
+    if has_splitter_model_files "$SPLITTER_MODEL_DIR"; then
+      resolved_splitter_model_dir="$SPLITTER_MODEL_DIR"
+    else
+      echo "Required boundary splitter model files are missing in TYPERET_BOUNDARY_SPLITTER_MODEL_DIR=$SPLITTER_MODEL_DIR" >&2
+      exit 2
+    fi
+  else
+    for candidate_dir in \
+      "$ROOT_DIR/Resources/boundary-splitter" \
+      "$ROOT_DIR/../build/issue0018-phase2-v6.3-mlx4" \
+      "$HOME/Library/Application Support/typeret/boundary-splitter"
+    do
+      if has_splitter_model_files "$candidate_dir"; then
+        resolved_splitter_model_dir="$candidate_dir"
+        break
+      fi
+    done
+  fi
+
+  if [ -z "$resolved_splitter_model_dir" ]; then
+    echo "Required boundary splitter model files (mlx_splitter.safetensors, mlx_splitter_meta.json, tokenizer.json) were not found." >&2
+    echo "Set TYPERET_BOUNDARY_SPLITTER_MODEL_DIR or install them under ~/Library/Application Support/typeret/boundary-splitter." >&2
+    exit 2
+  fi
+
+  mkdir -p "$IME_APP/Contents/Resources/boundary-splitter"
+  cp "$resolved_splitter_model_dir/mlx_splitter.safetensors" "$IME_APP/Contents/Resources/boundary-splitter/mlx_splitter.safetensors"
+  cp "$resolved_splitter_model_dir/mlx_splitter_meta.json" "$IME_APP/Contents/Resources/boundary-splitter/mlx_splitter_meta.json"
+  cp "$resolved_splitter_model_dir/tokenizer.json" "$IME_APP/Contents/Resources/boundary-splitter/tokenizer.json"
+fi
 
 cat > "$IME_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -204,17 +267,23 @@ cat > "$IME_APP/Contents/Resources/Japanese.lproj/InfoPlist.strings" <<'STRINGS'
 "com.apple.inputmethod.Japanese" = "typeret 日本語";
 STRINGS
 
-python3 - "$IME_APP/Contents/Info.plist" "$BUILD_VERSION" "$DEV_BUILD" <<'PY'
+python3 - "$IME_APP/Contents/Info.plist" "$APP_VERSION" "$BUILD_VERSION" "$DEV_BUILD" <<'PY'
 import plistlib
+import re
 import sys
 from pathlib import Path
 
 ime_plist_path = Path(sys.argv[1])
-build_version = sys.argv[2]
-dev_build = sys.argv[3] == "1"
+app_version = sys.argv[2]
+build_version = sys.argv[3]
+dev_build = sys.argv[4] == "1"
+
+if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", app_version):
+    raise SystemExit(f"error: invalid TYPERET_APP_VERSION={app_version!r} (expected numeric form like 0.1.0)")
 
 with ime_plist_path.open("rb") as f:
     data = plistlib.load(f)
+data["CFBundleShortVersionString"] = app_version
 data["CFBundleVersion"] = build_version
 if dev_build:
     data["TyperetDevelopmentBuild"] = True

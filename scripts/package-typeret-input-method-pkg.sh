@@ -19,6 +19,11 @@ PKG_IDENTIFIER="app.typeret.inputmethod.typeret"
 PKG_SIGN_IDENTITY="${TYPERET_PKG_SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${TYPERET_PKG_NOTARY_PROFILE:-}"
 SKIP_BUILD="${TYPERET_PKG_SKIP_BUILD:-0}"
+UPDATE_MANIFEST_OUTPUT="${TYPERET_UPDATE_MANIFEST_OUTPUT:-}"
+UPDATE_DOWNLOAD_URL="${TYPERET_UPDATE_DOWNLOAD_URL:-}"
+UPDATE_RELEASE_NOTES="${TYPERET_UPDATE_RELEASE_NOTES:-}"
+UPDATE_RELEASE_NOTES_FILE="${TYPERET_UPDATE_RELEASE_NOTES_FILE:-}"
+UPDATE_RELEASE_NOTES_URL="${TYPERET_UPDATE_RELEASE_NOTES_URL:-}"
 
 if [ -n "$NOTARY_PROFILE" ] && [ -z "$PKG_SIGN_IDENTITY" ]; then
   echo "TYPERET_PKG_NOTARY_PROFILE requires TYPERET_PKG_SIGN_IDENTITY (Developer ID Installer)." >&2
@@ -412,6 +417,30 @@ if [ -n "$NOTARY_PROFILE" ]; then
   xcrun notarytool submit "$OUTPUT_PKG" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$OUTPUT_PKG"
   xcrun stapler validate "$OUTPUT_PKG"
+fi
+
+if [ -n "$UPDATE_MANIFEST_OUTPUT" ]; then
+  manifest_args=(
+    "$ROOT_DIR/scripts/generate-update-manifest.py"
+    --pkg "$OUTPUT_PKG"
+    --output "$UPDATE_MANIFEST_OUTPUT"
+  )
+  if [ -n "$UPDATE_DOWNLOAD_URL" ]; then
+    manifest_args+=(--url "$UPDATE_DOWNLOAD_URL")
+  fi
+  if [ -n "$UPDATE_RELEASE_NOTES" ]; then
+    manifest_args+=(--release-notes "$UPDATE_RELEASE_NOTES")
+  fi
+  if [ -n "$UPDATE_RELEASE_NOTES_FILE" ]; then
+    manifest_args+=(--release-notes-file "$UPDATE_RELEASE_NOTES_FILE")
+  fi
+  if [ -n "$UPDATE_RELEASE_NOTES_URL" ]; then
+    manifest_args+=(--release-notes-url "$UPDATE_RELEASE_NOTES_URL")
+  fi
+  if [ -n "$NOTARY_PROFILE" ]; then
+    manifest_args+=(--require-notarized)
+  fi
+  python3 "${manifest_args[@]}" >/dev/null
 fi
 
 echo "$OUTPUT_PKG"

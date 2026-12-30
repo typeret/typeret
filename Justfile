@@ -14,6 +14,7 @@ check:
 check-offline:
     python3 scripts/test-static-dictionary.py -v
     python3 scripts/test-verify-pkg.py -v
+    python3 scripts/test-generate-update-manifest.py -v
     python3 scripts/test-install-script-guardrails.py
     python3 scripts/test-typeret-editing-context-reader.py
     python3 scripts/test-typeret-input-controller-imk-hooks.py
@@ -66,6 +67,10 @@ package:
 # Statically verify the installer package without installing it.
 test-pkg: package
     scripts/verify-typeret-input-method-pkg.py
+
+# Generate the macOS auto-update manifest (latest.json) from the built .pkg.
+update-manifest output="build/pkg/latest.json":
+    python3 scripts/generate-update-manifest.py --output "{{output}}"
 
 # Reset typeret input sources (requires explicit confirmation).
 reset:

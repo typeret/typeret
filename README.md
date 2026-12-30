@@ -47,7 +47,7 @@ just package
 just test-pkg
 ```
 
-The installer `.pkg` is written to `build/pkg/TyperetInputMethod-<version>.pkg` and installs `TyperetInputMethod.app` into `/Library/Input Methods`.
+The installer `.pkg` is written to `build/pkg/TyperetInputMethod-<version>.pkg` and installs `TyperetInputMethod.app` into `/Library/Input Methods`. Release builds (`TYPERET_DEV_BUILD=0`) bundle the MLX 4-bit boundary splitter model (`mlx_splitter.safetensors`, `mlx_splitter_meta.json`, `tokenizer.json`) into `Contents/Resources/boundary-splitter/` from `TYPERET_BOUNDARY_SPLITTER_MODEL_DIR` (or auto-detected from `Resources/boundary-splitter` / `~/Library/Application Support/typeret/boundary-splitter`).
 
 For signed and notarized distribution:
 
@@ -67,6 +67,10 @@ just check-offline
 # Full macOS check (Swift core tests, headless sim E2E, Info.plist checks, .pkg verification)
 just check
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Third-Party Licenses
 
