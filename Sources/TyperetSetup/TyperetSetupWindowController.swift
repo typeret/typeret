@@ -46,7 +46,7 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         }
     }
 
-    init(bundleURL: URL) {
+    init(bundleURL: URL, subtitle: String) {
         self.bundleURL = bundleURL
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -54,7 +54,7 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         layer?.cornerRadius = 10
         layer?.borderWidth = 1.5
         setAccessibilityRole(.group)
-        setAccessibilityLabel("TyperetInputMethod.app（アクセシビリティ設定へドラッグ＆ドロップ）")
+        setAccessibilityLabel("TyperetInputMethod.app（\(subtitle)）")
 
         let iconView = NSImageView()
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
@@ -70,7 +70,7 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
 
-        let subtitleLabel = NSTextField(labelWithString: "ここをアクセシビリティ設定へドラッグ＆ドロップ")
+        let subtitleLabel = NSTextField(labelWithString: subtitle)
         subtitleLabel.font = .systemFont(ofSize: 11.5)
         subtitleLabel.textColor = .secondaryLabelColor
 
@@ -252,8 +252,10 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
         target: nil,
         action: nil
     )
+    private let copyPathButton = NSButton(title: "パスをコピー", target: nil, action: nil)
     private let revealAppButton = NSButton(title: "Finder で表示", target: nil, action: nil)
     private let dragCard: TyperetDraggableAppCardView
+    private var copyResetWorkItem: DispatchWorkItem?
 
     private let step3StatusLabel = NSTextField(labelWithString: "")
     private let testInputField = NSTextField()
@@ -267,7 +269,10 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
         self.parentIMEBundleURL = resolvedParent
         self.parentIMEExecutableURL = resolvedParent
             .appendingPathComponent("Contents/MacOS/TyperetInputMethod", isDirectory: false)
-        self.dragCard = TyperetDraggableAppCardView(bundleURL: resolvedParent)
+        let cardSubtitle = Self.supportsOneClickEnablePrompt
+            ? "「＋」で開いた選択画面へドラッグ＆ドロップ（または上の「パスをコピー」）"
+            : "ここをアクセシビリティ設定へドラッグ＆ドロップ"
+        self.dragCard = TyperetDraggableAppCardView(bundleURL: resolvedParent, subtitle: cardSubtitle)
 
         let window = TyperetSetupWindow(
             contentRect: NSRect(x: 0, y: 0, width: 604, height: 576),
@@ -362,7 +367,11 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
         let heading = NSTextField(labelWithString: "typeret を使い始める")
         heading.font = .systemFont(ofSize: 20, weight: .bold)
 
-        let subtitle = NSTextField(labelWithString: "クリックとドラッグ＆ドロップだけで初期設定が完了します。")
+        let subtitle = NSTextField(
+            labelWithString: Self.supportsOneClickEnablePrompt
+                ? "案内に沿って数クリックで初期設定が完了します。"
+                : "クリックとドラッグ＆ドロップだけで初期設定が完了します。"
+        )
         subtitle.font = .systemFont(ofSize: 12.5)
         subtitle.textColor = .secondaryLabelColor
 
@@ -416,10 +425,15 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
             body: step1Body
         )
 
-        // Step 2 card: Accessibility drag-and-drop
+        // Step 2 card: Accessibility permission
         openAccessibilityButton.target = self
         openAccessibilityButton.action = #selector(openAccessibilitySettings(_:))
         openAccessibilityButton.bezelStyle = .rounded
+
+        copyPathButton.target = self
+        copyPathButton.action = #selector(copyAppPath(_:))
+        copyPathButton.bezelStyle = .rounded
+        copyPathButton.toolTip = "TyperetInputMethod.app のパスをクリップボードへコピーします（選択画面で ⌘⇧G → ペースト）"
 
         revealAppButton.target = self
         revealAppButton.action = #selector(revealAppInFinder(_:))
@@ -430,7 +444,13 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
         step2Description.textColor = .secondaryLabelColor
         step2Description.stringValue = "「アクセシビリティ設定を開く…」を押し、下の typeret カードを一覧へそのままドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
 
-        let step2Buttons = NSStackView(views: [openAccessibilityButton, revealAppButton])
+        let step2Buttons: NSStackView
+        if Self.supportsOneClickEnablePrompt {
+            step2Buttons = NSStackView(views: [openAccessibilityButton, copyPathButton, revealAppButton])
+        } else {
+            copyPathButton.isHidden = true
+            step2Buttons = NSStackView(views: [openAccessibilityButton, revealAppButton])
+        }
         step2Buttons.orientation = .horizontal
         step2Buttons.alignment = .centerY
         step2Buttons.spacing = 8
@@ -444,7 +464,9 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
         ])
         let step2Card = makeStepCard(
             number: "2",
-            title: "アクセシビリティ権限を許可（推奨・ドラッグ＆ドロップ）",
+            title: Self.supportsOneClickEnablePrompt
+                ? "アクセシビリティ権限を許可（任意）"
+                : "アクセシビリティ権限を許可（推奨・ドラッグ＆ドロップ）",
             badge: step2Badge,
             body: step2Body
         )
@@ -803,6 +825,7 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
             step2Badge.textColor = .systemOrange
             dragCard.isHidden = false
             openAccessibilityButton.isHidden = false
+            copyPathButton.isHidden = !Self.supportsOneClickEnablePrompt
             revealAppButton.isHidden = false
             step2Description.stringValue = "別の場所（\(conflictURL.path)）の typeret が起動中のため、この環境のアクセシビリティ許可状態の確認と「詳細設定…」は一時的に利用できません。"
             settingsButton.isEnabled = false
@@ -812,6 +835,7 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
             step2Badge.textColor = .systemGreen
             dragCard.isHidden = true
             openAccessibilityButton.isHidden = true
+            copyPathButton.isHidden = true
             revealAppButton.isHidden = true
             step2Description.stringValue = "アクセシビリティ権限は許可済みです。カーソル前後の文脈取得が利用できます（画面語彙の自動抽出も詳細設定から有効化できます）。"
             settingsButton.isEnabled = true
@@ -821,9 +845,10 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
             step2Badge.textColor = .secondaryLabelColor
             dragCard.isHidden = false
             openAccessibilityButton.isHidden = false
+            copyPathButton.isHidden = !Self.supportsOneClickEnablePrompt
             revealAppButton.isHidden = false
             if Self.supportsOneClickEnablePrompt {
-                step2Description.stringValue = "「権限設定を開く…」を押し、表示された一覧（「システムとアプリの保護のオーバーライド」／アクセシビリティ）へ下の typeret カードをドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
+                step2Description.stringValue = "「権限設定を開く…」→ 左下の「＋」を押し、開いたファイル選択画面へ下の typeret カードをドラッグ＆ドロップ（または「パスをコピー」→ ⌘⇧G で貼り付け）して追加してください。カーソル前後の文脈取得がさらに正確になります（画面語彙の自動抽出も詳細設定から有効化できます）。"
             } else {
                 step2Description.stringValue = "「アクセシビリティ設定を開く…」を押し、下の typeret カードを一覧へそのままドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
             }
@@ -879,6 +904,19 @@ final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    @objc private func copyAppPath(_ sender: Any?) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(parentIMEBundleURL.path, forType: .string)
+        copyPathButton.title = "✓ コピーしました"
+        copyResetWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.copyPathButton.title = "パスをコピー"
+        }
+        copyResetWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: workItem)
     }
 
     @objc private func revealAppInFinder(_ sender: Any?) {
