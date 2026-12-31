@@ -292,9 +292,10 @@ enum TyperetUninstaller {
     }
 
     /// Captures PIDs and start timestamps of other running processes launched
-    /// from the exact bundle before unlinking the bundle from disk.
+    /// from the exact bundle (including nested helpers such as `TyperetSetup.app`
+    /// and `typeret-boundary-splitter`) before unlinking the bundle from disk.
     static func snapshotOtherBundleProcesses(bundleURL: URL) -> [TyperetProcessIdentity] {
-        let prefix = bundleURL.standardizedFileURL.path + "/Contents/MacOS/"
+        let prefix = bundleURL.standardizedFileURL.path + "/Contents/"
         let currentPID = getpid()
 
         let byteCount = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)

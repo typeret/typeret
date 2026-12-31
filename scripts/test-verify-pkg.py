@@ -80,7 +80,7 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
         '"$APP_DEST/Contents/MacOS/TyperetInputMethod" --refresh-system-input-sources\n'
         '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --register-input-source\n'
         '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user "$APP_DEST/Contents/MacOS/TyperetInputMethod" --check-input-source-enabled\n'
-        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user /usr/bin/open -n "$APP_DEST" --args --onboarding\n',
+        '/bin/launchctl asuser 501 /usr/bin/sudo -Hu user /usr/bin/open "$APP_DEST/Contents/Helpers/TyperetSetup.app"\n',
         encoding="utf-8",
     )
     postinstall.chmod(0o755)
@@ -93,11 +93,26 @@ def _write_fixture(expanded: Path, version: str = "1.0.0") -> None:
         if name == "TyperetInputMethod":
             p.write_bytes(
                 b"#!/bin/sh\n# --refresh-system-input-sources --register-input-source "
-                b"--check-input-source-enabled --onboarding --uninstall-system\nexit 0\n"
+                b"--check-input-source-enabled --uninstall-system\nexit 0\n"
             )
         else:
             p.write_bytes(b"#!/bin/sh\nexit 0\n")
         p.chmod(0o755)
+    setup_app = app / "Contents/Helpers/TyperetSetup.app"
+    (setup_app / "Contents/MacOS").mkdir(parents=True)
+    (setup_app / "Contents/Resources").mkdir(parents=True)
+    setup_exec = setup_app / "Contents/MacOS/TyperetSetup"
+    setup_exec.write_bytes(b"#!/bin/sh\nexit 0\n")
+    setup_exec.chmod(0o755)
+    (setup_app / "Contents/Resources/AppIcon.icns").write_bytes(b"data")
+    setup_plist = {
+        "CFBundleIdentifier": "app.typeret.setup",
+        "CFBundleShortVersionString": version,
+        "CFBundleExecutable": "TyperetSetup",
+        "LSMinimumSystemVersion": "14.0",
+    }
+    with (setup_app / "Contents/Info.plist").open("wb") as handle:
+        plistlib.dump(setup_plist, handle)
     (app / "Contents/MacOS/mlx.metallib").write_bytes(b"metal")
     for name in ("AppIcon.icns", "typeret-menubar.tiff"):
         (app / "Contents/Resources" / name).write_bytes(b"data")
@@ -437,6 +452,12 @@ class VerifyPackageTests(unittest.TestCase):
             lambda d: (app(d) / "Contents/MacOS/TyperetInputMethod").write_bytes(b"#!/bin/sh\nexit 0\n")
         )
         self.assert_fails("missing required CLI flag: --refresh-system-input-sources")
+
+        self.make_variant(lambda d: shutil.rmtree(app(d) / "Contents/Helpers/TyperetSetup.app"))
+        self.assert_fails("missing Contents/Helpers/TyperetSetup.app")
+
+        self.make_variant(lambda d: (app(d) / "Contents/Helpers/TyperetSetup.app/Contents/MacOS/TyperetSetup").chmod(0o644))
+        self.assert_fails("Payload setup helper is not executable: TyperetSetup")
 
         self.make_variant(lambda d: (app(d) / "Contents/MacOS/typeret-boundary-splitter").unlink())
         self.assert_fails("missing Contents/MacOS/typeret-boundary-splitter")

@@ -74,7 +74,6 @@ for required_flag in \
   "--refresh-system-input-sources" \
   "--register-input-source" \
   "--check-input-source-enabled" \
-  "--onboarding" \
   "--uninstall-system"
 do
   if ! LC_ALL=C grep -aFq -- "$required_flag" "$APP_EXEC_SOURCE"; then
@@ -84,10 +83,18 @@ do
   fi
 done
 
+SETUP_EXEC_SOURCE="$APP_SOURCE/Contents/Helpers/TyperetSetup.app/Contents/MacOS/TyperetSetup"
+if [ ! -x "$SETUP_EXEC_SOURCE" ]; then
+  echo "typeret setup helper executable is missing: $SETUP_EXEC_SOURCE" >&2
+  echo "Rebuild without TYPERET_PKG_SKIP_BUILD=1." >&2
+  exit 2
+fi
+
 verify_notarizable_app() {
   local app="$1"
   local target info
   for target in \
+    "$app/Contents/Helpers/TyperetSetup.app" \
     "$app/Contents/MacOS/typeret-boundary-splitter" \
     "$app"
   do
@@ -194,7 +201,8 @@ export PATH
 LSREGISTER='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 APP_DEST='/Library/Input Methods/TyperetInputMethod.app'
 APP_EXEC="$APP_DEST/Contents/MacOS/TyperetInputMethod"
-PROC_PATTERN='^/Library/Input Methods/TyperetInputMethod\.app/Contents/MacOS/'
+SETUP_APP="$APP_DEST/Contents/Helpers/TyperetSetup.app"
+PROC_PATTERN='^/Library/Input Methods/TyperetInputMethod\.app/Contents/'
 
 if [ -L "$APP_DEST" ] || [ ! -d "$APP_DEST" ] || [ ! -x "$APP_EXEC" ]; then
   echo "typeret postinstall: installed bundle is missing or invalid: $APP_DEST" >&2
@@ -246,7 +254,7 @@ if [ -n "$CONSOLE_UID" ]; then
         pid = $1
         cmd = $0
         sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
-        if (cmd == exec_path || (index(cmd, exec_path " ") == 1 && cmd !~ /(^| )--(onboarding|register-input-source|check-input-source-enabled|refresh-system-input-sources|uninstall-system)( |$)/)) {
+        if (cmd == exec_path || (index(cmd, exec_path " ") == 1 && cmd !~ /(^| )--(register-input-source|check-input-source-enabled|refresh-system-input-sources|uninstall-system)( |$)/)) {
           print pid
         }
       }
@@ -346,13 +354,15 @@ if [ -n "$CONSOLE_UID" ]; then
       fi
     fi
 
-    # Launch the guided onboarding window on interactive GUI installs when this
-    # is a fresh installation or typeret Japanese is not yet enabled, so users
-    # can finish input-source setup, drag-and-drop Accessibility permission, and
-    # try typing in one place.
+    # Launch the standalone setup helper app (distinct bundle ID app.typeret.setup)
+    # on interactive GUI installs when this is a fresh installation or typeret
+    # Japanese is not yet enabled, so users can finish input-source setup,
+    # drag-and-drop Accessibility permission, and try typing live via IMK.
     if [ "${COMMAND_LINE_INSTALL:-}" != '1' ] && { [ "$FRESH_INSTALL" = '1' ] || [ "$ENABLED_AFTER" != '1' ]; }; then
-      /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -Hu "$CONSOLE_USER" \
-        /usr/bin/open -n "$APP_DEST" --args --onboarding >/dev/null 2>&1 || true
+      if [ -d "$SETUP_APP" ] && [ ! -L "$SETUP_APP" ]; then
+        /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -Hu "$CONSOLE_USER" \
+          /usr/bin/open "$SETUP_APP" >/dev/null 2>&1 || true
+      fi
     fi
   fi
 fi

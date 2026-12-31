@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Darwin
 import InputMethodKit
 import TyperetInputMethodCore
@@ -8,37 +9,24 @@ if let exitCode = TyperetInputSourceCLI.handleIfRequested() {
 }
 
 private let fallbackBundleID = "app.typeret.inputmethod.typeret"
-private let onboardingMode = TyperetInputSourceCLI.isOnboardingRequested()
 
 let application = NSApplication.shared
-let delegate = TyperetApplicationDelegate(onboardingMode: onboardingMode)
+let delegate = TyperetApplicationDelegate()
 application.delegate = delegate
-application.setActivationPolicy(onboardingMode ? .regular : .accessory)
+application.setActivationPolicy(.accessory)
 application.run()
 
 final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
-    private let onboardingMode: Bool
     private var server: IMKServer?
-    private var onboardingController: TyperetOnboardingWindowController?
-
-    init(onboardingMode: Bool) {
-        self.onboardingMode = onboardingMode
-        super.init()
-    }
+    private var setupStatusRequestObserver: NSObjectProtocol?
+    private var setupOpenSettingsObserver: NSObjectProtocol?
+    private var lastHandledOpenSettingsRequestID: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if onboardingMode {
-            Task { @MainActor in
-                let controller = TyperetOnboardingWindowController(terminateOnClose: true)
-                self.onboardingController = controller
-                controller.showAndActivate()
-            }
-            return
-        }
-
         let bundleIdentifier = Bundle.main.bundleIdentifier ?? fallbackBundleID
         let connectionName = Bundle.main.infoDictionary?["InputMethodConnectionName"] as? String
         server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
+        registerSetupIPCObservers()
         TyperetAutoDictionaryCoordinator.shared.configureCallbacks(
             onNewSuggestions: { suggestions in
                 Task { @MainActor in
@@ -65,9 +53,54 @@ final class TyperetApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if !onboardingMode {
-            TyperetUpdateController.shared.stop()
-            TyperetBoundarySplitterClient.shared.stop()
+        if let setupStatusRequestObserver {
+            DistributedNotificationCenter.default().removeObserver(setupStatusRequestObserver)
+            self.setupStatusRequestObserver = nil
         }
+        if let setupOpenSettingsObserver {
+            DistributedNotificationCenter.default().removeObserver(setupOpenSettingsObserver)
+            self.setupOpenSettingsObserver = nil
+        }
+        TyperetUpdateController.shared.stop()
+        TyperetBoundarySplitterClient.shared.stop()
+    }
+
+    private func registerSetupIPCObservers() {
+        let ownBundlePath = Bundle.main.bundleURL.standardizedFileURL.path
+        let center = DistributedNotificationCenter.default()
+        setupStatusRequestObserver = center.addObserver(
+            forName: TyperetSetupIPC.requestStatusNotification,
+            object: ownBundlePath,
+            queue: .main
+        ) { [weak self] _ in
+            self?.postSetupStatus(bundlePath: ownBundlePath)
+        }
+        setupOpenSettingsObserver = center.addObserver(
+            forName: TyperetSetupIPC.requestOpenSettingsNotification,
+            object: ownBundlePath,
+            queue: .main
+        ) { [weak self] notification in
+            let requestID = notification.userInfo?[TyperetSetupIPC.requestIDUserInfoKey] as? String
+            if let requestID, let self, self.lastHandledOpenSettingsRequestID == requestID {
+                return
+            }
+            self?.lastHandledOpenSettingsRequestID = requestID
+            Task { @MainActor in
+                TyperetSettingsWindowController.shared.showWindow(nil, selecting: .general)
+            }
+        }
+        // Broadcast initial status immediately in case TyperetSetup.app is already listening.
+        postSetupStatus(bundlePath: ownBundlePath)
+    }
+
+    private func postSetupStatus(bundlePath: String) {
+        DistributedNotificationCenter.default().postNotificationName(
+            TyperetSetupIPC.statusResponseNotification,
+            object: bundlePath,
+            userInfo: [
+                TyperetSetupIPC.accessibilityGrantedUserInfoKey: AXIsProcessTrusted()
+            ],
+            deliverImmediately: true
+        )
     }
 }

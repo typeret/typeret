@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "TyperetInputMethodCore", targets: ["TyperetInputMethodCore"]),
         .executable(name: "TyperetInputMethod", targets: ["TyperetInputMethod"]),
+        .executable(name: "TyperetSetup", targets: ["TyperetSetup"]),
         .executable(name: "typeret-ime-harness", targets: ["TyperetIMEHarness"]),
         .executable(name: "typeret-input-source-tool", targets: ["TyperetInputSourceTool"]),
         .executable(name: "typeret-core-tests", targets: ["TyperetInputMethodCoreTests"])
@@ -17,6 +18,13 @@ let package = Package(
         .target(name: "TyperetInputMethodCore"),
         .executableTarget(
             name: "TyperetInputMethod",
+            dependencies: ["TyperetInputMethodCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .executableTarget(
+            name: "TyperetSetup",
             dependencies: ["TyperetInputMethodCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)

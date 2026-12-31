@@ -1,110 +1,110 @@
 import AppKit
-import ApplicationServices
 import Carbon
+import Foundation
 import TyperetInputMethodCore
 
-private final class TyperetOnboardingWindow: NSWindow {
+private final class TyperetSetupWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown,
               event.modifierFlags.contains(.command),
-              let character = event.charactersIgnoringModifiers?.lowercased()
+              let character = event.charactersIgnoringModifiers?.lowercased(),
+              let action = Self.editAction(for: character)
         else {
             return super.performKeyEquivalent(with: event)
         }
-        switch character {
-        case "w":
-            performClose(nil)
+        if NSApp.sendAction(action, to: nil, from: self) {
             return true
-        case "x":
-            if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) { return true }
-        case "c":
-            if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) { return true }
-        case "v":
-            if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) { return true }
-        case "a":
-            if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) { return true }
-        default:
-            break
         }
         return super.performKeyEquivalent(with: event)
     }
+
+    private static func editAction(for character: String) -> Selector? {
+        switch character {
+        case "x": #selector(NSText.cut(_:))
+        case "c": #selector(NSText.copy(_:))
+        case "v": #selector(NSText.paste(_:))
+        case "a": #selector(NSText.selectAll(_:))
+        default: nil
+        }
+    }
 }
 
-/// Interactive drag source card representing `TyperetInputMethod.app` so users
-/// can drag-and-drop it directly into System Settings → Accessibility without
-/// ever opening Finder or hunting inside `/Library/Input Methods`.
+/// Draggable app card carrying the enclosing `TyperetInputMethod.app` bundle URL
+/// so users can drag directly into macOS Accessibility Settings without opening
+/// Finder or hunting inside `/Library/Input Methods`.
 private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
     private let bundleURL: URL
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "TyperetInputMethod.app")
-    private let hintLabel = NSTextField(labelWithString: "ここをアクセシビリティ設定へドラッグ＆ドロップ")
     private var hoverTrackingArea: NSTrackingArea?
     private var mouseDownPoint: NSPoint?
     private var isHovered = false {
         didSet { updateAppearance() }
     }
     private var isDraggingNow = false {
-        didSet { updateAppearance() }
+        didSet {
+            updateAppearance()
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     init(bundleURL: URL) {
         self.bundleURL = bundleURL
         super.init(frame: .zero)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1.5
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("TyperetInputMethod.app（アクセシビリティ設定へドラッグ＆ドロップ）")
 
+        let iconView = NSImageView()
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
-        icon.size = NSSize(width: 34, height: 34)
+        icon.size = NSSize(width: 36, height: 36)
         iconView.image = icon
-        iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 34),
-            iconView.heightAnchor.constraint(equalToConstant: 34),
+            iconView.widthAnchor.constraint(equalToConstant: 36),
+            iconView.heightAnchor.constraint(equalToConstant: 36),
         ])
 
-        titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        let titleLabel = NSTextField(labelWithString: "TyperetInputMethod.app")
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingMiddle
 
-        hintLabel.font = .systemFont(ofSize: 11)
-        hintLabel.textColor = .secondaryLabelColor
-        hintLabel.lineBreakMode = .byTruncatingTail
+        let subtitleLabel = NSTextField(labelWithString: "ここをアクセシビリティ設定へドラッグ＆ドロップ")
+        subtitleLabel.font = .systemFont(ofSize: 11.5)
+        subtitleLabel.textColor = .secondaryLabelColor
 
-        let textStack = NSStackView(views: [titleLabel, hintLabel])
+        let textStack = NSStackView(views: [titleLabel, subtitleLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
 
-        let grip = NSImageView()
+        let gripImageView = NSImageView()
         if let symbol = NSImage(
             systemSymbolName: "hand.draw",
             accessibilityDescription: "ドラッグ可能"
-        )?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) {
-            grip.image = symbol
-            grip.contentTintColor = .secondaryLabelColor
+        )?.withSymbolConfiguration(.init(pointSize: 16, weight: .medium)) {
+            gripImageView.image = symbol
+            gripImageView.contentTintColor = .secondaryLabelColor
         }
-        grip.translatesAutoresizingMaskIntoConstraints = false
+        gripImageView.translatesAutoresizingMaskIntoConstraints = false
 
         let spacer = NSView()
-        let row = NSStackView(views: [iconView, textStack, spacer, grip])
+        let row = NSStackView(views: [iconView, textStack, spacer, gripImageView])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 10
+        row.spacing = 12
         row.translatesAutoresizingMaskIntoConstraints = false
-
         addSubview(row)
+
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 6),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 8),
         ])
 
-        toolTip = "このカードをシステム設定の「アクセシビリティ」一覧へドラッグ＆ドロップしてください"
-        setAccessibilityRole(.button)
-        setAccessibilityLabel("TyperetInputMethod.app（アクセシビリティ設定へドラッグ＆ドロップ）")
         updateAppearance()
     }
 
@@ -113,8 +113,8 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func updateLayer() {
-        super.updateLayer()
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
         updateAppearance()
     }
 
@@ -186,7 +186,7 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         _ session: NSDraggingSession,
         sourceOperationMaskFor context: NSDraggingContext
     ) -> NSDragOperation {
-        .copy
+        context == .outsideApplication ? [.copy, .link] : .copy
     }
 
     func draggingSession(
@@ -195,66 +195,81 @@ private final class TyperetDraggableAppCardView: NSView, NSDraggingSource {
         operation: NSDragOperation
     ) {
         isDraggingNow = false
-        window?.invalidateCursorRects(for: self)
     }
 
     private func updateAppearance() {
         guard let layer else { return }
-        layer.cornerRadius = 8
-        layer.borderWidth = isHovered || isDraggingNow ? 1.5 : 1.0
-        let accent = NSColor(srgbRed: 0.02, green: 0.59, blue: 0.41, alpha: 1.0)
-        if isDraggingNow {
-            layer.backgroundColor = accent.withAlphaComponent(0.16).cgColor
-            layer.borderColor = accent.cgColor
-        } else if isHovered {
-            layer.backgroundColor = accent.withAlphaComponent(0.10).cgColor
-            layer.borderColor = accent.withAlphaComponent(0.8).cgColor
-        } else {
-            layer.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer.borderColor = NSColor.separatorColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isDraggingNow {
+                layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+                layer.borderColor = NSColor.controlAccentColor.cgColor
+            } else if isHovered {
+                layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
+                layer.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
+            } else {
+                layer.backgroundColor = NSColor.controlBackgroundColor.cgColor
+                layer.borderColor = NSColor.separatorColor.cgColor
+            }
         }
     }
 }
 
-/// Guided first-run setup window ("typeret を使い始める") inspired by modern
-/// frictionless macOS IME onboarding:
-///   1. Enable `typeret` input source (live status + one-click Keyboard Settings)
-///   2. Optional Accessibility permission via direct drag-and-drop card
-///   3. Live try-it-out text box right inside the window
+/// Standalone setup window (`app.typeret.setup`) running in a distinct bundle
+/// from `TyperetInputMethod.app` (`app.typeret.inputmethod.typeret`) so macOS
+/// IMK can attach directly to Step 3's try-typing field without self-IPC blocking
+/// or preventing `imklaunchagent` from launching the real IMK server.
 @MainActor
-final class TyperetOnboardingWindowController: NSWindowController, NSWindowDelegate {
+final class TyperetSetupWindowController: NSWindowController, NSWindowDelegate {
     private static let accentColor = NSColor(srgbRed: 0.02, green: 0.59, blue: 0.41, alpha: 1.0)
+    private static let supportsOneClickEnablePrompt =
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
 
-    private let terminateOnClose: Bool
+    private let parentIMEBundleURL: URL
+    private let parentIMEExecutableURL: URL
     private var pollTimer: Timer?
     private var tisEnabledObserver: NSObjectProtocol?
     private var tisSelectedObserver: NSObjectProtocol?
+    private var imeStatusObserver: NSObjectProtocol?
     private var appActiveObserver: NSObjectProtocol?
     private var windowKeyObserver: NSObjectProtocol?
     private var isCheckingInputSource = false
     private var isInputSourceEnabled = false
     private var isAccessibilityGranted = false
-    private var settingsWindowController: TyperetSettingsWindowController?
+    private var conflictingIMEBundleURL: URL?
+    private var hasAttemptedIMELaunch = false
 
     private let step1Badge = NSTextField(labelWithString: "")
     private let step1Description = NSTextField(wrappingLabelWithString: "")
+    private let addInputSourceButton = NSButton(title: "typeret を入力ソースに追加…", target: nil, action: nil)
     private let openKeyboardButton = NSButton(title: "キーボード設定を開く…", target: nil, action: nil)
 
     private let step2Badge = NSTextField(labelWithString: "")
     private let step2Description = NSTextField(wrappingLabelWithString: "")
-    private let openAccessibilityButton = NSButton(title: "アクセシビリティ設定を開く…", target: nil, action: nil)
+    private let openAccessibilityButton = NSButton(
+        title: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+            ? "権限設定を開く…"
+            : "アクセシビリティ設定を開く…",
+        target: nil,
+        action: nil
+    )
     private let revealAppButton = NSButton(title: "Finder で表示", target: nil, action: nil)
     private let dragCard: TyperetDraggableAppCardView
 
     private let step3StatusLabel = NSTextField(labelWithString: "")
     private let testInputField = NSTextField()
+    private let settingsButton = NSButton(title: "詳細設定…", target: nil, action: nil)
     private let finishButton = NSButton(title: "完了して使い始める", target: nil, action: nil)
 
-    init(terminateOnClose: Bool) {
-        self.terminateOnClose = terminateOnClose
-        self.dragCard = TyperetDraggableAppCardView(bundleURL: Bundle.main.bundleURL)
+    init() {
+        let resolvedParent = TyperetSetupIPC.resolveParentIMEBundleURL(
+            setupBundleURL: Bundle.main.bundleURL
+        )
+        self.parentIMEBundleURL = resolvedParent
+        self.parentIMEExecutableURL = resolvedParent
+            .appendingPathComponent("Contents/MacOS/TyperetInputMethod", isDirectory: false)
+        self.dragCard = TyperetDraggableAppCardView(bundleURL: resolvedParent)
 
-        let window = TyperetOnboardingWindow(
+        let window = TyperetSetupWindow(
             contentRect: NSRect(x: 0, y: 0, width: 604, height: 576),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
@@ -267,8 +282,9 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         super.init(window: window)
         window.delegate = self
         buildUI()
-        refreshAllStates()
         startMonitoring()
+        ensureParentIMERunningIfSafe()
+        refreshAllStates()
     }
 
     @available(*, unavailable)
@@ -283,6 +299,9 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         }
         if let tisSelectedObserver {
             DistributedNotificationCenter.default().removeObserver(tisSelectedObserver)
+        }
+        if let imeStatusObserver {
+            DistributedNotificationCenter.default().removeObserver(imeStatusObserver)
         }
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
@@ -299,10 +318,6 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        !TyperetUninstaller.isUninstallInProgress
-    }
-
     func windowWillClose(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
@@ -314,6 +329,10 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             DistributedNotificationCenter.default().removeObserver(tisSelectedObserver)
             self.tisSelectedObserver = nil
         }
+        if let imeStatusObserver {
+            DistributedNotificationCenter.default().removeObserver(imeStatusObserver)
+            self.imeStatusObserver = nil
+        }
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
             self.appActiveObserver = nil
@@ -322,9 +341,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             NotificationCenter.default.removeObserver(windowKeyObserver)
             self.windowKeyObserver = nil
         }
-        if terminateOnClose && !TyperetUninstaller.isUninstallInProgress {
-            NSApp.terminate(nil)
-        }
+        NSApp.terminate(nil)
     }
 
     // MARK: - UI construction
@@ -332,9 +349,8 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
     private func buildUI() {
         guard let contentView = window?.contentView else { return }
 
-        // Header
         let appIcon = NSImageView()
-        let iconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundleURL.path)
+        let iconImage = NSWorkspace.shared.icon(forFile: parentIMEBundleURL.path)
         iconImage.size = NSSize(width: 48, height: 48)
         appIcon.image = iconImage
         appIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -361,15 +377,35 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         headerStack.spacing = 12
 
         // Step 1 card: Input source
+        addInputSourceButton.target = self
+        addInputSourceButton.action = #selector(requestEnableInputSource(_:))
+        addInputSourceButton.bezelStyle = .rounded
+
         openKeyboardButton.target = self
         openKeyboardButton.action = #selector(openKeyboardSettings(_:))
         openKeyboardButton.bezelStyle = .rounded
 
         step1Description.font = .systemFont(ofSize: 12)
         step1Description.textColor = .secondaryLabelColor
-        step1Description.stringValue = "「キーボード設定を開く…」を押し、テキスト入力の「編集…」→ 左下の「＋」→「日本語」→「typeret 日本語」（英語環境は typeret Japanese）を追加し、確認ダイアログで「許可」を押してください。"
+        if Self.supportsOneClickEnablePrompt {
+            step1Description.stringValue = "「typeret を入力ソースに追加…」を押し、システム設定に表示される確認ダイアログで「許可」をクリックしてください。"
+        } else {
+            step1Description.stringValue = "「キーボード設定を開く…」を押し、テキスト入力の「編集…」→ 左下の「＋」→「日本語」→「typeret 日本語」（英語環境は typeret Japanese）を追加し、確認ダイアログで「許可」を押してください。"
+        }
 
-        let step1Body = NSStackView(views: [step1Description, openKeyboardButton])
+        let step1Buttons: NSStackView
+        if Self.supportsOneClickEnablePrompt {
+            addInputSourceButton.bezelColor = Self.accentColor
+            step1Buttons = NSStackView(views: [addInputSourceButton, openKeyboardButton])
+        } else {
+            addInputSourceButton.isHidden = true
+            step1Buttons = NSStackView(views: [openKeyboardButton])
+        }
+        step1Buttons.orientation = .horizontal
+        step1Buttons.alignment = .centerY
+        step1Buttons.spacing = 8
+
+        let step1Body = NSStackView(views: [step1Description, step1Buttons])
         step1Body.orientation = .vertical
         step1Body.alignment = .leading
         step1Body.spacing = 8
@@ -388,7 +424,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         revealAppButton.target = self
         revealAppButton.action = #selector(revealAppInFinder(_:))
         revealAppButton.bezelStyle = .rounded
-        revealAppButton.controlSize = .small
+        revealAppButton.toolTip = "Finder で TyperetInputMethod.app を選択表示します"
 
         step2Description.font = .systemFont(ofSize: 12)
         step2Description.textColor = .secondaryLabelColor
@@ -413,24 +449,23 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             body: step2Body
         )
 
-        // Step 3 card: Try typing right here
+        // Step 3 card: Try typing live
         step3StatusLabel.font = .systemFont(ofSize: 12)
         step3StatusLabel.textColor = .secondaryLabelColor
 
         testInputField.placeholderString = "例: kyouha typeret wo tameshite imasu（打って Enter で一括変換！）"
         testInputField.font = .systemFont(ofSize: 13.5)
         testInputField.bezelStyle = .roundedBezel
+        testInputField.translatesAutoresizingMaskIntoConstraints = false
 
-        let typingHint = NSTextField(labelWithString: "英単語や記号も切り替えなしでそのまま打って Enter で変換できます（Space は半角スペース・単語候補は Tab）。")
-        typingHint.font = .systemFont(ofSize: 11.5)
-        typingHint.textColor = .tertiaryLabelColor
-        typingHint.lineBreakMode = .byWordWrapping
-        typingHint.maximumNumberOfLines = 2
+        let step3Hint = NSTextField(labelWithString: "英単語や記号も切り替えなしでそのまま打って Enter で変換できます（Space は半角スペース・単語候補は Tab）。")
+        step3Hint.font = .systemFont(ofSize: 11)
+        step3Hint.textColor = .tertiaryLabelColor
 
-        let step3Body = NSStackView(views: [step3StatusLabel, testInputField, typingHint])
+        let step3Body = NSStackView(views: [step3StatusLabel, testInputField, step3Hint])
         step3Body.orientation = .vertical
         step3Body.alignment = .leading
-        step3Body.spacing = 7
+        step3Body.spacing = 6
         NSLayoutConstraint.activate([
             testInputField.widthAnchor.constraint(equalTo: step3Body.widthAnchor),
         ])
@@ -441,9 +476,10 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             body: step3Body
         )
 
-        // Footer
-        let openSettingsButton = NSButton(title: "詳細設定…", target: self, action: #selector(openSettings(_:)))
-        openSettingsButton.bezelStyle = .rounded
+        // Footer bar
+        settingsButton.target = self
+        settingsButton.action = #selector(openSettings(_:))
+        settingsButton.bezelStyle = .rounded
 
         let faqButton = NSButton(title: "FAQ を開く", target: self, action: #selector(openFAQ(_:)))
         faqButton.isBordered = false
@@ -451,28 +487,35 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         faqButton.contentTintColor = .linkColor
 
         finishButton.target = self
-        finishButton.action = #selector(finish(_:))
+        finishButton.action = #selector(finishOnboarding(_:))
         finishButton.bezelStyle = .rounded
         finishButton.controlSize = .large
 
         let footerSpacer = NSView()
-        let footerStack = NSStackView(views: [openSettingsButton, faqButton, footerSpacer, finishButton])
+        let footerStack = NSStackView(views: [settingsButton, faqButton, footerSpacer, finishButton])
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
-        footerStack.spacing = 10
+        footerStack.spacing = 12
 
-        let rootStack = NSStackView(views: [headerStack, step1Card, step2Card, step3Card, footerStack])
+        let rootStack = NSStackView(views: [
+            headerStack,
+            step1Card,
+            step2Card,
+            step3Card,
+            footerStack,
+        ])
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 14
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-
         contentView.addSubview(rootStack)
+
         NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 22),
-            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
+            rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
             rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 18),
             rootStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -16),
+            headerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             step1Card.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             step2Card.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             step3Card.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
@@ -485,14 +528,14 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         number: String,
         title: String,
         badge: NSTextField?,
-        body: NSView
+        body: NSStackView
     ) -> NSBox {
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = 10
         box.borderWidth = 1
         box.borderColor = .separatorColor
-        box.fillColor = NSColor.controlBackgroundColor
+        box.fillColor = .controlBackgroundColor
         box.translatesAutoresizingMaskIntoConstraints = false
 
         let circle = NSTextField(labelWithString: number)
@@ -510,6 +553,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
 
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .labelColor
 
         let headerSpacer = NSView()
         var headerViews: [NSView] = [circle, titleLabel, headerSpacer]
@@ -518,6 +562,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
             badge.setContentHuggingPriority(.required, for: .horizontal)
             headerViews.append(badge)
         }
+
         let headerRow = NSStackView(views: headerViews)
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
@@ -528,8 +573,8 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         container.alignment = .leading
         container.spacing = 8
         container.translatesAutoresizingMaskIntoConstraints = false
-
         box.contentView = container
+
         NSLayoutConstraint.activate([
             container.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
             container.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
@@ -542,15 +587,78 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         return box
     }
 
-    // MARK: - Live status monitoring
+    // MARK: - Live status monitoring & parent IME IPC
+
+    private func detectConflictingIMEBundleURL() -> URL? {
+        let running = NSRunningApplication.runningApplications(
+            withBundleIdentifier: TyperetInputSourceRegistrarCore.bundleID
+        )
+        if running.contains(where: { $0.bundleURL?.standardizedFileURL == parentIMEBundleURL }) {
+            return nil
+        }
+        return running.first?.bundleURL?.standardizedFileURL
+    }
+
+    private func ensureParentIMERunningIfSafe(completion: ((_ launchedFresh: Bool) -> Void)? = nil) {
+        let running = NSRunningApplication.runningApplications(
+            withBundleIdentifier: TyperetInputSourceRegistrarCore.bundleID
+        )
+        let matchingRunning = running.contains {
+            $0.bundleURL?.standardizedFileURL == parentIMEBundleURL
+        }
+        if matchingRunning {
+            conflictingIMEBundleURL = nil
+            completion?(false)
+            return
+        }
+        // Never launch the system bundle on top of an already-running developer
+        // install (or vice versa) because both share the IMK connection name.
+        if let conflictURL = running.first?.bundleURL?.standardizedFileURL {
+            conflictingIMEBundleURL = conflictURL
+            updateStepBadges()
+            completion?(false)
+            return
+        }
+        conflictingIMEBundleURL = nil
+        guard FileManager.default.isExecutableFile(atPath: parentIMEExecutableURL.path) else {
+            completion?(false)
+            return
+        }
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        hasAttemptedIMELaunch = true
+        NSWorkspace.shared.openApplication(at: parentIMEBundleURL, configuration: config) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.requestParentIMEStatus()
+                completion?(true)
+            }
+        }
+    }
 
     private func startMonitoring() {
-        pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let expectedBundlePath = parentIMEBundleURL.path
+        imeStatusObserver = DistributedNotificationCenter.default().addObserver(
+            forName: TyperetSetupIPC.statusResponseNotification,
+            object: expectedBundlePath,
+            queue: .main
+        ) { [weak self] notification in
+            let granted = (notification.userInfo?[TyperetSetupIPC.accessibilityGrantedUserInfoKey] as? Bool) ?? false
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.isAccessibilityGranted = AXIsProcessTrusted()
-                self.updateStepBadges()
+                if self.isAccessibilityGranted != granted {
+                    self.isAccessibilityGranted = granted
+                    self.updateStepBadges()
+                }
+            }
+        }
+
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.requestParentIMEStatus()
+                self.updateCurrentInputSourceLabel()
                 if !self.isInputSourceEnabled {
                     self.refreshInputSourceEnabledAsync()
                 }
@@ -597,21 +705,42 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func refreshAllStates() {
-        isAccessibilityGranted = AXIsProcessTrusted()
+        requestParentIMEStatus()
         updateCurrentInputSourceLabel()
         updateStepBadges()
         refreshInputSourceEnabledAsync()
+    }
+
+    private func requestParentIMEStatus() {
+        let conflict = detectConflictingIMEBundleURL()
+        if conflictingIMEBundleURL != conflict {
+            conflictingIMEBundleURL = conflict
+            updateStepBadges()
+        }
+        guard conflict == nil else {
+            return
+        }
+        if !hasAttemptedIMELaunch {
+            ensureParentIMERunningIfSafe()
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            TyperetSetupIPC.requestStatusNotification,
+            object: parentIMEBundleURL.path,
+            userInfo: nil,
+            deliverImmediately: true
+        )
     }
 
     /// Queries enabled state in a fresh child process (`--check-input-source-enabled`)
     /// so macOS's in-process TIS cache never hides newly enabled third-party IMEs.
     private func refreshInputSourceEnabledAsync() {
         guard !isCheckingInputSource,
-              let executableURL = Bundle.main.executableURL
+              FileManager.default.isExecutableFile(atPath: parentIMEExecutableURL.path)
         else {
             return
         }
         isCheckingInputSource = true
+        let executableURL = parentIMEExecutableURL
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let proc = Process()
             proc.executableURL = executableURL
@@ -631,6 +760,9 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
                 self.isCheckingInputSource = false
                 if self.isInputSourceEnabled != enabled {
                     self.isInputSourceEnabled = enabled
+                    if enabled {
+                        self.ensureParentIMERunningIfSafe()
+                    }
                     self.updateStepBadges()
                 }
             }
@@ -655,27 +787,48 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         if isInputSourceEnabled {
             step1Badge.stringValue = "✓ 追加済み"
             step1Badge.textColor = .systemGreen
+            addInputSourceButton.isHidden = true
             openKeyboardButton.title = "キーボード設定を開く…"
         } else {
             step1Badge.stringValue = "未設定"
             step1Badge.textColor = .systemOrange
-            openKeyboardButton.title = "キーボード設定を開く…"
+            addInputSourceButton.isHidden = !Self.supportsOneClickEnablePrompt
+            openKeyboardButton.title = Self.supportsOneClickEnablePrompt
+                ? "手動でキーボード設定を開く…"
+                : "キーボード設定を開く…"
         }
 
-        if isAccessibilityGranted {
+        if let conflictURL = conflictingIMEBundleURL {
+            step2Badge.stringValue = "別環境が稼働中"
+            step2Badge.textColor = .systemOrange
+            dragCard.isHidden = false
+            openAccessibilityButton.isHidden = false
+            revealAppButton.isHidden = false
+            step2Description.stringValue = "別の場所（\(conflictURL.path)）の typeret が起動中のため、この環境のアクセシビリティ許可状態の確認と「詳細設定…」は一時的に利用できません。"
+            settingsButton.isEnabled = false
+            settingsButton.toolTip = "別の場所の typeret が稼働中のため詳細設定を開けません"
+        } else if isAccessibilityGranted {
             step2Badge.stringValue = "✓ 許可済み"
             step2Badge.textColor = .systemGreen
             dragCard.isHidden = true
             openAccessibilityButton.isHidden = true
             revealAppButton.isHidden = true
             step2Description.stringValue = "アクセシビリティ権限は許可済みです。カーソル前後の文脈取得が利用できます（画面語彙の自動抽出も詳細設定から有効化できます）。"
+            settingsButton.isEnabled = true
+            settingsButton.toolTip = nil
         } else {
             step2Badge.stringValue = "任意・未許可"
             step2Badge.textColor = .secondaryLabelColor
             dragCard.isHidden = false
             openAccessibilityButton.isHidden = false
             revealAppButton.isHidden = false
-            step2Description.stringValue = "「アクセシビリティ設定を開く…」を押し、下の typeret カードを一覧へそのままドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
+            if Self.supportsOneClickEnablePrompt {
+                step2Description.stringValue = "「権限設定を開く…」を押し、表示された一覧（「システムとアプリの保護のオーバーライド」／アクセシビリティ）へ下の typeret カードをドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
+            } else {
+                step2Description.stringValue = "「アクセシビリティ設定を開く…」を押し、下の typeret カードを一覧へそのままドラッグ＆ドロップすると、カーソル前後の文章やアプリ情報を正確に取得して変換精度を高めます（画面語彙の自動抽出も詳細設定から有効化できます）。"
+            }
+            settingsButton.isEnabled = true
+            settingsButton.toolTip = nil
         }
 
         finishButton.bezelColor = isInputSourceEnabled ? Self.accentColor : nil
@@ -693,6 +846,27 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
 
     // MARK: - Actions
 
+    @objc private func requestEnableInputSource(_ sender: Any?) {
+        let properties = [
+            kTISPropertyInputSourceID as String: TyperetInputSourceRegistrarCore.japaneseInputSourceID as CFString
+        ] as CFDictionary
+        var source: TISInputSource?
+        if let list = TISCreateInputSourceList(properties, true)?.takeRetainedValue() as? [TISInputSource] {
+            source = list.first
+        }
+        if source == nil {
+            _ = TISRegisterInputSource(parentIMEBundleURL as CFURL)
+            if let list = TISCreateInputSourceList(properties, true)?.takeRetainedValue() as? [TISInputSource] {
+                source = list.first
+            }
+        }
+        if let source {
+            _ = TISEnableInputSource(source)
+        } else {
+            openKeyboardSettings(sender)
+        }
+    }
+
     @objc private func openKeyboardSettings(_ sender: Any?) {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else {
             return
@@ -708,14 +882,41 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func revealAppInFinder(_ sender: Any?) {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        NSWorkspace.shared.activateFileViewerSelecting([parentIMEBundleURL])
     }
 
     @objc private func openSettings(_ sender: Any?) {
-        if settingsWindowController == nil {
-            settingsWindowController = TyperetSettingsWindowController()
+        guard detectConflictingIMEBundleURL() == nil else {
+            conflictingIMEBundleURL = detectConflictingIMEBundleURL()
+            updateStepBadges()
+            return
         }
-        settingsWindowController?.showWindow(sender, selecting: .general)
+        let requestID = UUID().uuidString
+        ensureParentIMERunningIfSafe { [weak self] launchedFresh in
+            guard let self, self.conflictingIMEBundleURL == nil else { return }
+            let path = self.parentIMEBundleURL.path
+            let userInfo: [AnyHashable: Any] = [
+                TyperetSetupIPC.requestIDUserInfoKey: requestID
+            ]
+            DistributedNotificationCenter.default().postNotificationName(
+                TyperetSetupIPC.requestOpenSettingsNotification,
+                object: path,
+                userInfo: userInfo,
+                deliverImmediately: true
+            )
+            // Only retry when the parent IME was just launched and might still be
+            // registering its observer; the receiver deduplicates by requestID.
+            if launchedFresh {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    DistributedNotificationCenter.default().postNotificationName(
+                        TyperetSetupIPC.requestOpenSettingsNotification,
+                        object: path,
+                        userInfo: userInfo,
+                        deliverImmediately: true
+                    )
+                }
+            }
+        }
     }
 
     @objc private func openFAQ(_ sender: Any?) {
@@ -724,7 +925,7 @@ final class TyperetOnboardingWindowController: NSWindowController, NSWindowDeleg
         }
     }
 
-    @objc private func finish(_ sender: Any?) {
+    @objc private func finishOnboarding(_ sender: Any?) {
         window?.close()
     }
 }

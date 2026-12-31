@@ -19,9 +19,11 @@ SPLITTER_MODEL_DIR="${TYPERET_BOUNDARY_SPLITTER_MODEL_DIR:-}"
 case "$DEV_BUILD" in
   1)
     "$ROOT_DIR/scripts/swift-package.sh" build --package-path "$PACKAGE_DIR" -c "$CONFIGURATION" -Xswiftc -DTYPERET_DEV_BUILD --product TyperetInputMethod
+    "$ROOT_DIR/scripts/swift-package.sh" build --package-path "$PACKAGE_DIR" -c "$CONFIGURATION" -Xswiftc -DTYPERET_DEV_BUILD --product TyperetSetup
     ;;
   0)
     "$ROOT_DIR/scripts/swift-package.sh" build --package-path "$PACKAGE_DIR" -c "$CONFIGURATION" --product TyperetInputMethod
+    "$ROOT_DIR/scripts/swift-package.sh" build --package-path "$PACKAGE_DIR" -c "$CONFIGURATION" --product TyperetSetup
     ;;
   *)
     echo "error: invalid TYPERET_DEV_BUILD=$DEV_BUILD (expected 0 or 1)" >&2
@@ -267,16 +269,54 @@ cat > "$IME_APP/Contents/Resources/Japanese.lproj/InfoPlist.strings" <<'STRINGS'
 "com.apple.inputmethod.Japanese" = "typeret 日本語";
 STRINGS
 
-python3 - "$IME_APP/Contents/Info.plist" "$APP_VERSION" "$BUILD_VERSION" "$DEV_BUILD" <<'PY'
+SETUP_APP="$IME_APP/Contents/Helpers/TyperetSetup.app"
+mkdir -p "$SETUP_APP/Contents/MacOS" "$SETUP_APP/Contents/Resources"
+cp "$BIN_DIR/TyperetSetup" "$SETUP_APP/Contents/MacOS/TyperetSetup"
+cp "$APP_ICON_SRC" "$SETUP_APP/Contents/Resources/AppIcon.icns"
+chmod 755 "$SETUP_APP/Contents/MacOS/TyperetSetup"
+
+cat > "$SETUP_APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ja</string>
+  <key>CFBundleExecutable</key>
+  <string>TyperetSetup</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>app.typeret.setup</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>typeret セットアップ</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>__TYPERET_BUILD_VERSION__</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+
+python3 - "$IME_APP/Contents/Info.plist" "$SETUP_APP/Contents/Info.plist" "$APP_VERSION" "$BUILD_VERSION" "$DEV_BUILD" <<'PY'
 import plistlib
 import re
 import sys
 from pathlib import Path
 
 ime_plist_path = Path(sys.argv[1])
-app_version = sys.argv[2]
-build_version = sys.argv[3]
-dev_build = sys.argv[4] == "1"
+setup_plist_path = Path(sys.argv[2])
+app_version = sys.argv[3]
+build_version = sys.argv[4]
+dev_build = sys.argv[5] == "1"
 
 if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", app_version):
     raise SystemExit(f"error: invalid TYPERET_APP_VERSION={app_version!r} (expected numeric form like 0.1.0)")
@@ -291,6 +331,13 @@ else:
     data.pop("TyperetDevelopmentBuild", None)
 with ime_plist_path.open("wb") as f:
     plistlib.dump(data, f)
+
+with setup_plist_path.open("rb") as f:
+    setup_data = plistlib.load(f)
+setup_data["CFBundleShortVersionString"] = app_version
+setup_data["CFBundleVersion"] = build_version
+with setup_plist_path.open("wb") as f:
+    plistlib.dump(setup_data, f)
 PY
 
 codesign_identity_exists() {
@@ -346,6 +393,15 @@ sign_app() {
   local main_exec=""
   if [ -f "$app/Contents/Info.plist" ]; then
     main_exec="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  fi
+
+  # Sign nested helper app bundles inside Contents/Helpers/ first (inside-out).
+  if [ -d "$app/Contents/Helpers" ]; then
+    local helper_app
+    for helper_app in "$app/Contents/Helpers"/*.app; do
+      [ -d "$helper_app" ] || continue
+      sign_app "$helper_app" "$identity"
+    done
   fi
 
   # Sign every nested helper/code file inside Contents/MacOS/ (including

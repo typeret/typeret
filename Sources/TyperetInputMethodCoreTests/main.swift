@@ -3395,15 +3395,10 @@ private final class FakeTISBackend: TyperetTISRegistrationBackend {
     }
 }
 
-try run("input source CLI argument parser recognizes register, reactivate, check, refresh, and onboarding flags") {
+try run("input source CLI argument parser recognizes register, reactivate, check, and refresh flags") {
     try expect(
         TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod"]) == nil,
         "normal launch must not trigger CLI registration"
-    )
-    try expect(
-        TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--onboarding"])
-            == .onboarding,
-        "--onboarding must parse as onboarding"
     )
     try expect(
         TyperetInputSourceCLICommand.parse(arguments: ["TyperetInputMethod", "--refresh-system-input-sources"])
@@ -3427,6 +3422,32 @@ try run("input source CLI argument parser recognizes register, reactivate, check
             "--reactivate-input-source"
         ]) == TyperetInputSourceRegistrationOptions(reactivate: true),
         "--reactivate-input-source must set reactivate=true"
+    )
+}
+
+try run("setup IPC resolves enclosing IME bundle URL from nested TyperetSetup.app") {
+    let imeURL = URL(fileURLWithPath: "/Library/Input Methods/TyperetInputMethod.app", isDirectory: true)
+    let setupURL = TyperetSetupIPC.setupAppURL(insideIMEBundle: imeURL)
+    try expect(
+        setupURL.path == "/Library/Input Methods/TyperetInputMethod.app/Contents/Helpers/TyperetSetup.app",
+        "setupAppURL mismatch: \(setupURL.path)"
+    )
+    try expect(
+        TyperetSetupIPC.resolveParentIMEBundleURL(setupBundleURL: setupURL) == imeURL,
+        "resolveParentIMEBundleURL should return enclosing IME bundle"
+    )
+
+    let devIME = URL(fileURLWithPath: "/Users/dev/Library/Input Methods/TyperetInputMethod.app", isDirectory: true)
+    let devSetup = TyperetSetupIPC.setupAppURL(insideIMEBundle: devIME)
+    try expect(
+        TyperetSetupIPC.resolveParentIMEBundleURL(setupBundleURL: devSetup) == devIME,
+        "resolveParentIMEBundleURL should preserve dev IME bundle path"
+    )
+
+    let standalone = URL(fileURLWithPath: "/Applications/TyperetSetup.app", isDirectory: true)
+    try expect(
+        TyperetSetupIPC.resolveParentIMEBundleURL(setupBundleURL: standalone) == imeURL,
+        "non-nested setup bundle should fall back to system IME path"
     )
 }
 
@@ -3642,6 +3663,41 @@ try run("input source registrar reports failure when enable fails or never becom
     )
     try expect(missingReport.outcome == .missingInstalledSource, "undiscovered source must report missing_installed_source")
     try expect(!missingReport.outcome.isSuccess, "missing_installed_source must not be success")
+
+    let deferBackend = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID]
+    )
+    let deferReport = TyperetInputSourceRegistrarCore.run(
+        bundleURL: appURL,
+        options: TyperetInputSourceRegistrationOptions(reactivate: true, skipInteractiveEnable: true),
+        backend: deferBackend,
+        discoveryAttempts: 1,
+        discoveryIntervalMs: 1,
+        verifyAttempts: 1,
+        verifyIntervalMs: 1,
+        reactivatePauseMs: 1
+    )
+    try expect(
+        deferReport.outcome == .registeredPendingConsent,
+        "skipInteractiveEnable must return registered_pending_consent"
+    )
+    try expect(deferReport.outcome.isSuccess, "registered_pending_consent should be non-fatal")
+    try expect(deferBackend.enableCalls.isEmpty, "skipInteractiveEnable must not invoke TISEnableInputSource")
+
+    let interactiveBackend = FakeTISBackend(
+        enabledIDs: [],
+        installedIDs: [TyperetInputSourceRegistrarCore.japaneseInputSourceID]
+    )
+    let interactiveRC = TyperetInputSourceRegistrarCore.requestInteractiveJapaneseEnable(
+        bundleURL: appURL,
+        backend: interactiveBackend
+    )
+    try expect(interactiveRC == 0, "interactive Japanese enable should succeed")
+    try expect(
+        interactiveBackend.enableCalls == [TyperetInputSourceRegistrarCore.japaneseInputSourceID],
+        "interactive enable must enable ONLY Japanese mode, never parent or Roman"
+    )
 }
 
 final class FakeSystemUninstallBackend: TyperetSystemUninstallBackend {

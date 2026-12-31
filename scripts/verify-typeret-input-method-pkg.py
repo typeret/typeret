@@ -27,7 +27,7 @@ REQUIRED_POSTINSTALL = (
     "launchctl asuser",
     "--register-input-source",
     "--check-input-source-enabled",
-    "--onboarding",
+    "Contents/Helpers/TyperetSetup.app",
 )
 FORBIDDEN_POSTINSTALL = (
     "TISSelectInputSource",
@@ -267,7 +267,6 @@ def main() -> None:
             b"--refresh-system-input-sources",
             b"--register-input-source",
             b"--check-input-source-enabled",
-            b"--onboarding",
             b"--uninstall-system",
         ):
             if required_flag not in executable_bytes:
@@ -275,6 +274,34 @@ def main() -> None:
                     "Payload TyperetInputMethod binary is missing required CLI flag: "
                     f"{required_flag.decode('ascii')}"
                 )
+        setup_app_path = app_path / "Contents/Helpers/TyperetSetup.app"
+        if not setup_app_path.is_dir():
+            fail("Payload app is missing Contents/Helpers/TyperetSetup.app")
+        setup_executable = setup_app_path / "Contents/MacOS/TyperetSetup"
+        if not setup_executable.is_file():
+            fail("Payload setup helper is missing Contents/MacOS/TyperetSetup")
+        if not setup_executable.stat().st_mode & 0o111:
+            fail("Payload setup helper is not executable: TyperetSetup")
+        if not (setup_app_path / "Contents/Resources/AppIcon.icns").is_file():
+            fail("Payload setup helper is missing Contents/Resources/AppIcon.icns")
+        with (setup_app_path / "Contents/Info.plist").open("rb") as handle:
+            setup_plist = plistlib.load(handle)
+        if setup_plist.get("CFBundleIdentifier") != "app.typeret.setup":
+            fail(f"Unexpected setup helper bundle identifier: {setup_plist.get('CFBundleIdentifier')}")
+        if setup_plist.get("CFBundleExecutable") != "TyperetSetup":
+            fail(f"Unexpected setup helper CFBundleExecutable: {setup_plist.get('CFBundleExecutable')}")
+        if setup_plist.get("CFBundleShortVersionString") != expected_version:
+            fail(
+                f"Setup helper version mismatch: expected {expected_version}, "
+                f"found {setup_plist.get('CFBundleShortVersionString')}"
+            )
+        if setup_plist.get("LSMinimumSystemVersion") != "14.0":
+            fail(f"Unexpected setup helper LSMinimumSystemVersion: {setup_plist.get('LSMinimumSystemVersion')}")
+        if "InputMethodConnectionName" in setup_plist:
+            fail("Setup helper must not declare InputMethodConnectionName")
+        for value in iter_plist_strings(setup_plist):
+            if "/Users/" in value or "/home/" in value:
+                fail(f"Setup helper Info.plist must not contain a developer path: {value!r}")
         for helper_name in ("typeret-boundary-splitter",):
             helper = app_path / "Contents/MacOS" / helper_name
             if not helper.is_file():
@@ -357,6 +384,7 @@ def main() -> None:
 
         if args.require_notarized:
             for target in (
+                setup_app_path,
                 app_path / "Contents/MacOS/typeret-boundary-splitter",
                 app_path,
             ):

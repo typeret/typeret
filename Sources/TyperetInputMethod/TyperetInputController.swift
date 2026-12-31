@@ -614,10 +614,13 @@ final class TyperetInputController: IMKInputController {
     }
 
     @objc private func openOnboarding(_ sender: Any?) {
+        let setupAppURL = TyperetSetupIPC.setupAppURL(insideIMEBundle: Bundle.main.bundleURL)
+        guard FileManager.default.fileExists(atPath: setupAppURL.path) else {
+            return
+        }
         let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        config.arguments = ["--onboarding"]
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: setupAppURL, configuration: config)
     }
 
     private func handleInput(

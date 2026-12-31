@@ -4,18 +4,14 @@ public enum TyperetInputSourceCLICommand: Equatable, Sendable {
     case register(TyperetInputSourceRegistrationOptions)
     case checkEnabled
     case refreshSystemCache
-    case onboarding
     case uninstallSystem
 
-    /// Parses process arguments for the built-in CLI and onboarding modes.
+    /// Parses process arguments for the built-in headless CLI modes.
     /// Returns `nil` when normal IMK server startup should proceed.
     public static func parse(arguments: [String]) -> TyperetInputSourceCLICommand? {
         let args = Array(arguments.dropFirst())
         if args.contains("--uninstall-system") {
             return .uninstallSystem
-        }
-        if args.contains("--onboarding") {
-            return .onboarding
         }
         if args.contains("--refresh-system-input-sources") {
             return .refreshSystemCache
@@ -36,9 +32,15 @@ public enum TyperetInputSourceCLICommand: Equatable, Sendable {
 
 public struct TyperetInputSourceRegistrationOptions: Equatable, Sendable {
     public var reactivate: Bool
+    /// When `true` (used on macOS 27+ during non-interactive `postinstall`),
+    /// registers the bundle and disables stray Roman mode without invoking
+    /// `TISEnableInputSource`, avoiding a premature modal System Settings sheet
+    /// over `Installer.app` before `TyperetSetup.app` guides the user.
+    public var skipInteractiveEnable: Bool
 
-    public init(reactivate: Bool = false) {
+    public init(reactivate: Bool = false, skipInteractiveEnable: Bool = false) {
         self.reactivate = reactivate
+        self.skipInteractiveEnable = skipInteractiveEnable
     }
 
     /// Parses process arguments for the built-in `--register-input-source` CLI mode.
@@ -55,13 +57,14 @@ public enum TyperetInputSourceRegistrationOutcome: String, Equatable, Sendable {
     case alreadyEnabled = "already_enabled"
     case enabled = "enabled"
     case reactivated = "reactivated"
+    case registeredPendingConsent = "registered_pending_consent"
     case missingInstalledSource = "missing_installed_source"
     case enableFailed = "enable_failed"
     case notEnabledAfterEnable = "not_enabled_after_enable"
 
     public var isSuccess: Bool {
         switch self {
-        case .alreadyEnabled, .enabled, .reactivated:
+        case .alreadyEnabled, .enabled, .reactivated, .registeredPendingConsent:
             return true
         case .missingInstalledSource, .enableFailed, .notEnabledAfterEnable:
             return false
@@ -205,6 +208,21 @@ public enum TyperetInputSourceRegistrarCore {
         )
     }
 
+    /// Triggers interactive one-click enablement of `typeret Japanese` ONLY
+    /// (never enabling the parent bundle directly or Roman mode). On macOS 27+,
+    /// calling `TISEnableInputSource` for `japaneseInputSourceID` directly
+    /// opens the native System Settings consent sheet for `typeret Japanese`.
+    @discardableResult
+    public static func requestInteractiveJapaneseEnable(
+        bundleURL: URL,
+        backend: TyperetTISRegistrationBackend
+    ) -> Int32? {
+        if !backend.isSourceInstalled(id: japaneseInputSourceID) {
+            _ = backend.registerInputSource(bundleURL: bundleURL)
+        }
+        return backend.enableInputSource(id: japaneseInputSourceID)
+    }
+
     /// Registers and attempts to enable `typeret Japanese` while keeping the
     /// compatibility `Roman` mode disabled. Queries enabled state before
     /// installed state to avoid macOS's in-process TIS mode cache reporting
@@ -251,6 +269,15 @@ public enum TyperetInputSourceRegistrarCore {
                 registerStatus: registerStatus,
                 romanDisabled: romanDisabled,
                 japaneseEnabledAfter: false
+            )
+        }
+
+        if options.skipInteractiveEnable {
+            return TyperetInputSourceRegistrationReport(
+                outcome: .registeredPendingConsent,
+                registerStatus: registerStatus,
+                romanDisabled: romanDisabled,
+                japaneseEnabledAfter: initiallyEnabledJapanese
             )
         }
 
