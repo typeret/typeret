@@ -3,14 +3,14 @@ import Foundation
 
 public enum TyperetFTError: Error, Equatable, LocalizedError {
     case invalidConfig(String)
-    case httpStatus(Int, String)
+    case httpStatus(Int, String, retryAfterSeconds: Int? = nil)
     case invalidResponse(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidConfig(let message):
             return message
-        case .httpStatus(let status, let body):
+        case .httpStatus(let status, let body, _):
             return "typeret FT Server returned HTTP \(status): \(body)"
         case .invalidResponse(let message):
             return message
@@ -230,7 +230,14 @@ public struct TyperetFTClient: Sendable {
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw TyperetFTError.httpStatus(httpResponse.statusCode, body)
+            let retryAfter = Self.parseRetryAfterSeconds(
+                from: httpResponse.value(forHTTPHeaderField: "Retry-After")
+            )
+            throw TyperetFTError.httpStatus(
+                httpResponse.statusCode,
+                body,
+                retryAfterSeconds: retryAfter
+            )
         }
         return try Self.parseConversionResult(from: data)
     }
@@ -257,7 +264,14 @@ public struct TyperetFTClient: Sendable {
             return .warmed(cachedTokens: cachedTokens)
         default:
             let body = String(data: data, encoding: .utf8) ?? ""
-            throw TyperetFTError.httpStatus(httpResponse.statusCode, body)
+            let retryAfter = Self.parseRetryAfterSeconds(
+                from: httpResponse.value(forHTTPHeaderField: "Retry-After")
+            )
+            throw TyperetFTError.httpStatus(
+                httpResponse.statusCode,
+                body,
+                retryAfterSeconds: retryAfter
+            )
         }
     }
 
@@ -342,6 +356,38 @@ public struct TyperetFTClient: Sendable {
             payload.append(entryObject)
         }
         return payload.isEmpty ? nil : payload
+    }
+
+    public static func parseRetryAfterSeconds(
+        from headerValue: String?,
+        now: Date = Date()
+    ) -> Int? {
+        guard let raw = headerValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return nil
+        }
+        if let seconds = Int(raw), seconds >= 0 {
+            return seconds
+        }
+        if let doubleSeconds = Double(raw), doubleSeconds.isFinite, doubleSeconds >= 0 {
+            return Int(ceil(doubleSeconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in [
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy"
+        ] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) {
+                let delta = Int(ceil(date.timeIntervalSince(now)))
+                return max(0, delta)
+            }
+        }
+        return nil
     }
 
     public static func parsePrewarmCachedTokens(from data: Data) -> Int? {

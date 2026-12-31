@@ -321,6 +321,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     override func inputControllerWillClose() {
+        dismissConversionErrorHUD()
         cancelBracketPicker(client: client())
         let activeServer = server()
         TyperetCandidatePanelRegistry.shared.releaseOwnership(for: activeServer, owner: self)
@@ -336,6 +337,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     override func activateServer(_ sender: Any!) {
+        dismissConversionErrorHUD()
         dismissBracketPicker()
         postCommitCorrectionTracker.reset()
         endDirectCommandForwarding(reason: "input_activated", client: sender)
@@ -351,6 +353,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     override func deactivateServer(_ sender: Any!) {
+        dismissConversionErrorHUD()
         cancelBracketPicker(client: sender)
         postCommitCorrectionTracker.reset()
         isServerActive = false
@@ -375,6 +378,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        dismissConversionErrorHUD()
         cancelBracketPicker(client: sender)
         postCommitCorrectionTracker.reset()
         endDirectCommandForwarding(reason: "input_mode_changed", client: sender)
@@ -774,6 +778,7 @@ final class TyperetInputController: IMKInputController {
                 captureEditingContextReplacement(client: sender)
             }
             let previousRawBuffer = session.snapshot.rawBuffer
+            dismissConversionErrorHUD()
             session.insert(characters)
             logRawBufferTrace(
                 operation: "insert",
@@ -798,6 +803,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func handleBackspace(client: Any!) -> Bool {
+        dismissConversionErrorHUD()
         endDirectCommandForwarding(reason: "backspace", client: client)
         if session.snapshot.rawBuffer.isEmpty {
             postCommitCorrectionTracker.recordDelete(
@@ -871,6 +877,7 @@ final class TyperetInputController: IMKInputController {
         client: Any!,
         mutate: () -> Void
     ) -> Bool {
+        dismissConversionErrorHUD()
         endDirectCommandForwarding(reason: operation, client: client)
         if session.snapshot.rawBuffer.isEmpty {
             postCommitCorrectionTracker.reset()
@@ -914,6 +921,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func handleCursorMove(left: Bool, client: Any!) -> Bool {
+        dismissConversionErrorHUD()
         postCommitCorrectionTracker.reset()
         endDirectCommandForwarding(reason: "cursor_move", client: client)
         guard !session.snapshot.rawBuffer.isEmpty else {
@@ -934,6 +942,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func handleCursorMoveToBoundary(start: Bool, client: Any!) -> Bool {
+        dismissConversionErrorHUD()
         postCommitCorrectionTracker.reset()
         endDirectCommandForwarding(reason: "cursor_move", client: client)
         guard !session.snapshot.rawBuffer.isEmpty else {
@@ -968,6 +977,7 @@ final class TyperetInputController: IMKInputController {
         _ = ensureCompositionID()
         logEnterPressed(snapshot: snapshot, client: client)
         guard slowClient != nil else {
+            let caretRect = caretScreenRect(for: client)
             TyperetLogger.shared.error(
                 event: "conversion.failed",
                 component: "conversion",
@@ -975,10 +985,15 @@ final class TyperetInputController: IMKInputController {
                 client: source(from: client),
                 data: [
                     "reason": "slow_client_unavailable",
+                    "error_kind": TyperetConversionErrorKind.configurationUnavailable.rawValue,
                     "raw": TyperetLogger.shared.conversionTextPreview(snapshot.rawBuffer)
                 ]
             )
             _ = commitCurrentComposition(client: client, reason: "conversion_unavailable")
+            TyperetConversionErrorHUDController.shared.show(
+                .configurationUnavailable(),
+                caretRect: caretRect
+            )
             return true
         }
         if session.activeSlowRequestForCurrentInput() != nil {
@@ -996,6 +1011,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func handleEscape(client: Any!) -> Bool {
+        dismissConversionErrorHUD()
         postCommitCorrectionTracker.reset()
         endDirectCommandForwarding(reason: "escape", client: client)
         if session.isSelectingCandidate {
@@ -1014,6 +1030,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func handleTab(client: Any!) -> Bool {
+        dismissConversionErrorHUD()
         if session.isSelectingCandidate {
             let before = session.selectedCandidateIndex
             let outcome = session.handleTab { [] }
@@ -1083,6 +1100,7 @@ final class TyperetInputController: IMKInputController {
         guard !session.snapshot.rawBuffer.isEmpty else {
             return false
         }
+        dismissConversionErrorHUD()
         endDirectCommandForwarding(reason: "direct_conversion", client: client)
         let wasSelectingCandidate = session.isSelectingCandidate
         cancelActivePrewarm(resetState: false)
@@ -1405,6 +1423,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func startSlowConversion(client: Any!) {
+        dismissConversionErrorHUD()
         cancelActiveBoundarySplit(resetTrigger: false)
         cancelActivePrewarm(resetState: false)
         let outcome = session.enqueueFinalEnterRequest()
@@ -1639,6 +1658,7 @@ final class TyperetInputController: IMKInputController {
                     }
                     let decision = completion.decision
                     let nextRequest = completion.nextRequest
+                    self.dismissConversionErrorHUD()
                     self.commit(
                         decision.commitText,
                         client: currentClient,
@@ -1698,12 +1718,26 @@ final class TyperetInputController: IMKInputController {
                 }
             } catch {
                 await MainActor.run {
+                    let hadQueuedFinalEnter = self.session.queuedConversionRequests.contains {
+                        $0.kind == .finalEnter
+                    }
                     let wasActive = self.session.failConversionRequest(
                         id: request.id,
                         rawPrefix: request.rawPrefix
                     )
                     if wasActive && request.kind == .autoChunk {
                         self.isAutoChunkSuspendedForComposition = true
+                    }
+                    let notice = TyperetConversionErrorNotice.from(error)
+                    let shouldSurfaceError = wasActive
+                        && (request.kind == .finalEnter || hadQueuedFinalEnter)
+                    if shouldSurfaceError,
+                       let currentClient = self.activeInputClient(matching: contextRead.source) {
+                        let caretRect = self.caretScreenRect(for: currentClient)
+                        TyperetConversionErrorHUDController.shared.show(
+                            notice,
+                            caretRect: caretRect
+                        )
                     }
                     TyperetLogger.shared.error(
                         event: "conversion.failed",
@@ -1714,6 +1748,7 @@ final class TyperetInputController: IMKInputController {
                         data: [
                             "chunk_kind": chunkKindLabel,
                             "reason": "request_failed",
+                            "error_kind": notice.kind.rawValue,
                             "error": error.localizedDescription,
                             "raw": TyperetLogger.shared.conversionTextPreview(request.rawInput)
                         ]
@@ -1935,6 +1970,7 @@ final class TyperetInputController: IMKInputController {
     }
 
     private func clearComposition(client: Any!, notifyClient: Bool = true) {
+        dismissConversionErrorHUD()
         hideCandidatePanel()
         cancelActiveBoundarySplit(resetTrigger: true)
         cancelActivePrewarm(resetState: false)
@@ -1953,6 +1989,7 @@ final class TyperetInputController: IMKInputController {
 
     @discardableResult
     private func commitCurrentComposition(client: Any!, reason: String) -> Bool {
+        dismissConversionErrorHUD()
         let rawInput = session.snapshot.rawBuffer
         guard let decision = session.enterDecision() else {
             return false
@@ -3065,6 +3102,31 @@ final class TyperetInputController: IMKInputController {
             pickerSession.target.originalMarkedText,
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
+    }
+
+    private func dismissConversionErrorHUD() {
+        TyperetConversionErrorHUDController.shared.dismiss(animated: false)
+    }
+
+    private func caretScreenRect(for client: Any!) -> CGRect? {
+        guard let inputClient = client as? IMKTextInput else {
+            return nil
+        }
+        let markedRange = inputClient.markedRange()
+        let queryRange: NSRange
+        if markedRange.location != NSNotFound
+            && markedRange.length != NSNotFound
+            && markedRange.length > 0 {
+            queryRange = NSRange(location: markedRange.location, length: 1)
+        } else {
+            let selectedRange = inputClient.selectedRange()
+            guard selectedRange.location != NSNotFound else {
+                return nil
+            }
+            queryRange = NSRange(location: selectedRange.location, length: 0)
+        }
+        var actualRange = NSRange(location: NSNotFound, length: 0)
+        return inputClient.firstRect(forCharacterRange: queryRange, actualRange: &actualRange)
     }
 
     private func dismissBracketPicker() {

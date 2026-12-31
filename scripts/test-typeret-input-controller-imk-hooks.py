@@ -419,4 +419,13 @@ for snippet in (
     if snippet not in text:
         fail(f"Secure input fail-closed local raw commit hook is missing: {snippet}")
 
+for snippet in (
+    "TyperetConversionErrorNotice.from(error)",
+    "TyperetConversionErrorHUDController.shared.show(",
+    "TyperetConversionErrorHUDController.shared.dismiss(animated: false)",
+    "private func caretScreenRect(for client: Any!) -> CGRect?",
+):
+    if snippet not in text:
+        fail(f"Conversion error HUD hook is missing: {snippet}")
+
 print("Input controller IMK hook check passed")

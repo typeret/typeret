@@ -729,7 +729,24 @@ try await runAsync("typeret FT client converts over URLSession") {
     do {
         _ = try await client.convert(rawInput: "error")
         throw TestFailure(message: "expected HTTP failure")
-    } catch TyperetFTError.httpStatus(500, _) {}
+    } catch TyperetFTError.httpStatus(500, _, _) {}
+
+    TestURLProtocol.setHandler { request in
+        let url = request.url!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 429,
+            httpVersion: nil,
+            headerFields: ["Retry-After": "12"]
+        )!
+        return (response, Data("{\"error\":\"rate limit\"}".utf8))
+    }
+    do {
+        _ = try await client.convert(rawInput: "rate-limit")
+        throw TestFailure(message: "expected 429 failure")
+    } catch TyperetFTError.httpStatus(429, _, let retryAfter) {
+        try expect(retryAfter == 12, "Retry-After header should be parsed into seconds")
+    }
     TestURLProtocol.setHandler(nil)
 }
 
@@ -831,7 +848,7 @@ try await runAsync("typeret FT client prewarm handles 200, 204, 404, and 500") {
     do {
         _ = try await client.prewarm(editingContext: context)
         throw TestFailure(message: "expected 500 prewarm to throw")
-    } catch TyperetFTError.httpStatus(500, _) {}
+    } catch TyperetFTError.httpStatus(500, _, _) {}
 }
 
 try run("prewarm coordinator gates context-only cloud mode, idle wakeup force prewarm, and backoff") {
@@ -4242,6 +4259,122 @@ try run("updater signature, notarization, and Distribution anti-replay verifiers
         // expected anti-replay rejection
     } else {
         throw TestFailure(message: "mismatched Distribution build must fail anti-replay check")
+    }
+}
+
+try run("conversion error notice classifies network, timeout, HTTP, and config failures") {
+    let offline = TyperetConversionErrorNotice.from(URLError(.notConnectedToInternet))
+    try expect(offline.kind == .offline, "notConnectedToInternet must map to offline")
+    try expect(offline.title == "変換サーバーに接続できません", "offline title mismatch")
+    try expect(offline.hint.contains("Tab"), "offline hint should guide user to local Tab conversion")
+
+    let timeout = TyperetConversionErrorNotice.from(URLError(.timedOut))
+    try expect(timeout.kind == .timeout, "timedOut must map to timeout")
+
+    let gatewayTimeout = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(504, "timeout"))
+    try expect(gatewayTimeout.kind == .timeout && gatewayTimeout.statusCode == 504, "504 must map to timeout")
+
+    let rateLimitedWithRetry = TyperetConversionErrorNotice.from(
+        TyperetFTError.httpStatus(429, "too many", retryAfterSeconds: 10)
+    )
+    try expect(rateLimitedWithRetry.kind == .rateLimited, "429 must map to rateLimited")
+    try expect(rateLimitedWithRetry.title.contains("10秒"), "Retry-After seconds should be surfaced")
+
+    let rateLimitedNoRetry = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(429, "too many"))
+    try expect(rateLimitedNoRetry.kind == .rateLimited, "429 without Retry-After must map to rateLimited")
+    try expect(!rateLimitedNoRetry.title.contains("秒"), "429 without Retry-After must not invent seconds")
+
+    let unavailable = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(503, "overloaded"))
+    try expect(unavailable.kind == .serverUnavailable && unavailable.statusCode == 503, "503 must map to serverUnavailable")
+
+    let tooLarge = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(413, "payload too large"))
+    try expect(tooLarge.kind == .inputTooLarge, "413 must map to inputTooLarge")
+
+    let badRequest = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(400, "bad"))
+    try expect(badRequest.kind == .badRequest, "400 must map to badRequest")
+
+    let invalidResp = TyperetConversionErrorNotice.from(TyperetFTError.invalidResponse("empty"))
+    try expect(invalidResp.kind == .invalidResponse, "invalidResponse must map to invalidResponse")
+
+    let configErr = TyperetConversionErrorNotice.from(TyperetFTError.invalidConfig("bad json"))
+    try expect(configErr == TyperetConversionErrorNotice.configurationUnavailable(), "invalidConfig must map to configurationUnavailable")
+
+    let serverErr = TyperetConversionErrorNotice.from(TyperetFTError.httpStatus(500, "boom"))
+    try expect(serverErr.kind == .other && serverErr.title.contains("HTTP 500"), "500 should surface status code")
+
+    let retryNow = Date(timeIntervalSince1970: 1_700_000_000)
+    try expect(TyperetFTClient.parseRetryAfterSeconds(from: "15", now: retryNow) == 15, "numeric Retry-After failed")
+    try expect(
+        TyperetFTClient.parseRetryAfterSeconds(from: "Tue, 14 Nov 2023 22:13:45 GMT", now: retryNow) == 25,
+        "HTTP-date Retry-After failed"
+    )
+    try expect(TyperetFTClient.parseRetryAfterSeconds(from: "invalid", now: retryNow) == nil, "invalid Retry-After must be nil")
+}
+
+try run("conversion error HUD placement positions below caret, flips above near bottom, and falls back to top-right") {
+    let mainScreen = TyperetHUDScreenBounds(
+        frame: TyperetHUDRect(x: 0, y: 0, width: 1440, height: 900),
+        visibleFrame: TyperetHUDRect(x: 0, y: 60, width: 1440, height: 815)
+    )
+    let panelSize = TyperetHUDSize(width: 280, height: 54)
+
+    // Normal caret in middle of screen -> below caret.
+    let midPlacement = TyperetHUDPlacement.resolve(
+        panelSize: panelSize,
+        caretRect: TyperetHUDRect(x: 400, y: 500, width: 10, height: 18),
+        screens: [mainScreen],
+        fallbackScreen: mainScreen
+    )
+    try expect(midPlacement.anchorMode == .belowCaret, "middle caret should place HUD below")
+    try expect(midPlacement.frame.x == 400, "HUD X should align with caret minX")
+    try expect(midPlacement.frame.y == 500 - TyperetHUDPlacement.caretGap - 54, "HUD Y should be below caret")
+
+    // Caret near bottom visible edge -> flips above caret.
+    let bottomPlacement = TyperetHUDPlacement.resolve(
+        panelSize: panelSize,
+        caretRect: TyperetHUDRect(x: 400, y: 80, width: 10, height: 18),
+        screens: [mainScreen],
+        fallbackScreen: mainScreen
+    )
+    try expect(bottomPlacement.anchorMode == .aboveCaret, "bottom caret should flip HUD above")
+    try expect(bottomPlacement.frame.y == 80 + 18 + TyperetHUDPlacement.caretGap, "flipped HUD Y should sit above caret")
+
+    // Caret near right edge -> clamps X inside visible frame.
+    let rightPlacement = TyperetHUDPlacement.resolve(
+        panelSize: panelSize,
+        caretRect: TyperetHUDRect(x: 1380, y: 500, width: 10, height: 18),
+        screens: [mainScreen],
+        fallbackScreen: mainScreen
+    )
+    try expect(rightPlacement.anchorMode == .belowCaret, "right-edge caret still sits below")
+    try expect(
+        rightPlacement.frame.x == mainScreen.visibleFrame.maxX - panelSize.width - TyperetHUDPlacement.screenMargin,
+        "HUD X should clamp to right margin"
+    )
+
+    // Zero / placeholder caret rects -> top-right fallback.
+    for bogus in [
+        nil,
+        TyperetHUDRect(x: 0, y: 0, width: 0, height: 0),
+        TyperetHUDRect(x: 0, y: 0, width: 0, height: 16),
+        TyperetHUDRect(x: -5000, y: 200, width: 10, height: 18)
+    ] {
+        let fallback = TyperetHUDPlacement.resolve(
+            panelSize: panelSize,
+            caretRect: bogus,
+            screens: [mainScreen],
+            fallbackScreen: mainScreen,
+            fallbackTopOffset: 100
+        )
+        try expect(fallback.anchorMode == .topRightFallback, "invalid caret must fall back to top-right")
+        try expect(
+            fallback.frame.x == mainScreen.visibleFrame.maxX - panelSize.width - TyperetHUDPlacement.fallbackRightMargin,
+            "fallback X mismatch"
+        )
+        try expect(
+            fallback.frame.y == mainScreen.visibleFrame.maxY - panelSize.height - TyperetHUDPlacement.fallbackTopMargin - 100,
+            "fallback Y should respect top offset"
+        )
     }
 }
 
