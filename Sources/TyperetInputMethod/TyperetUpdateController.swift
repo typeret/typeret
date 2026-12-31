@@ -18,9 +18,10 @@ final class TyperetUpdateController {
         case verifying(TyperetUpdateManifest)
         case installerOpened(TyperetUpdateManifest, packageURL: URL)
         case unsupportedOS(TyperetUpdateManifest)
-        case failed(String, availableManifest: TyperetUpdateManifest?)
+        case failed(String)
     }
 
+    nonisolated private static let installerAppURL = URL(fileURLWithPath: "/System/Library/CoreServices/Installer.app", isDirectory: true)
     nonisolated private static let initialAutoCheckDelaySeconds: TimeInterval = 15.0
     nonisolated private static let schedulerTickIntervalSeconds: TimeInterval = 6 * 60 * 60
     nonisolated private static let manifestFetchTimeoutSeconds: TimeInterval = 15.0
@@ -40,8 +41,6 @@ final class TyperetUpdateController {
              .downloading(let manifest, _),
              .verifying(let manifest),
              .installerOpened(let manifest, _):
-            return manifest
-        case .failed(_, let manifest):
             return manifest
         default:
             return nil
@@ -77,6 +76,7 @@ final class TyperetUpdateController {
     private var configObserver: NSObjectProtocol?
     private var checkTask: Task<Void, Never>?
     private var activeDownloader: TyperetPackageDownloader?
+    private var activeDownloadID: UUID?
 
     private init() {
         configObserver = NotificationCenter.default.addObserver(
@@ -109,6 +109,7 @@ final class TyperetUpdateController {
         periodicCheckTimer = nil
         checkTask?.cancel()
         checkTask = nil
+        activeDownloadID = nil
         activeDownloader?.cancel()
         activeDownloader = nil
     }
@@ -168,7 +169,7 @@ final class TyperetUpdateController {
         let manifestURL = TyperetUpdaterCore.defaultManifestURL
         guard TyperetUpdateDownloadPolicy.isAllowedManifestURL(manifestURL) else {
             if manual {
-                state = .failed(TyperetUpdateError.disallowedURL(manifestURL.absoluteString).localizedDescription, availableManifest: availableManifest)
+                state = .failed(TyperetUpdateError.disallowedURL(manifestURL.absoluteString).localizedDescription)
             }
             return
         }
@@ -195,6 +196,7 @@ final class TyperetUpdateController {
         persisted.markSkipped(manifest)
         persisted.markBannerNotified(for: manifest)
         try? persisted.save()
+        TyperetUpdateBannerController.shared.dismissIfShowing(matching: manifest)
         if availableManifest == manifest {
             state = .idle
         }
@@ -214,14 +216,13 @@ final class TyperetUpdateController {
     func downloadAndOpenInstaller(for manifest: TyperetUpdateManifest) {
         guard !isBusy else { return }
         guard TyperetUpdateDownloadPolicy.isAllowedDownloadURL(manifest.downloadURL) else {
-            state = .failed(
-                TyperetUpdateError.disallowedURL(manifest.downloadURL.absoluteString).localizedDescription,
-                availableManifest: manifest
-            )
+            state = .failed(TyperetUpdateError.disallowedURL(manifest.downloadURL.absoluteString).localizedDescription)
             return
         }
 
         TyperetUpdateBannerController.shared.dismissIfShowing()
+        let downloadID = UUID()
+        activeDownloadID = downloadID
         state = .downloading(manifest, progress: 0)
         TyperetLogger.shared.info(
             event: "update.download_started",
@@ -234,7 +235,7 @@ final class TyperetUpdateController {
             timeout: Self.packageDownloadTimeoutSeconds,
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.activeDownloadID == downloadID else { return }
                     if case .downloading(let current, _) = self.state, current == manifest {
                         self.state = .downloading(manifest, progress: fraction)
                     }
@@ -242,10 +243,22 @@ final class TyperetUpdateController {
             },
             onCompletion: { [weak self] result in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self else {
+                        if case .success(let stagedURL) = result {
+                            try? FileManager.default.removeItem(at: stagedURL)
+                        }
+                        return
+                    }
+                    guard self.activeDownloadID == downloadID else {
+                        if case .success(let stagedURL) = result {
+                            try? FileManager.default.removeItem(at: stagedURL)
+                        }
+                        return
+                    }
                     self.activeDownloader = nil
                     switch result {
                     case .failure(let error):
+                        self.activeDownloadID = nil
                         if case .downloadFailed(let detail) = error, detail == "cancelled" {
                             self.state = .available(manifest)
                         } else {
@@ -254,10 +267,14 @@ final class TyperetUpdateController {
                                 component: "updater",
                                 data: ["version": manifest.version, "error": error.localizedDescription]
                             )
-                            self.state = .failed(error.localizedDescription, availableManifest: manifest)
+                            self.state = .failed(error.localizedDescription)
                         }
                     case .success(let stagedPackageURL):
-                        self.verifyAndOpenInstaller(manifest: manifest, stagedPackageURL: stagedPackageURL)
+                        self.verifyAndOpenInstaller(
+                            manifest: manifest,
+                            stagedPackageURL: stagedPackageURL,
+                            operationID: downloadID
+                        )
                     }
                 }
             }
@@ -269,16 +286,24 @@ final class TyperetUpdateController {
     func reopenInstallerOrRedownload(manifest: TyperetUpdateManifest, packageURL: URL) {
         guard !isBusy else { return }
         if FileManager.default.fileExists(atPath: packageURL.path) {
-            verifyAndOpenInstaller(manifest: manifest, stagedPackageURL: packageURL)
+            let operationID = UUID()
+            activeDownloadID = operationID
+            verifyAndOpenInstaller(
+                manifest: manifest,
+                stagedPackageURL: packageURL,
+                operationID: operationID
+            )
         } else {
             downloadAndOpenInstaller(for: manifest)
         }
     }
 
     func cancelDownload() {
-        guard let activeDownloader else { return }
-        activeDownloader.cancel()
-        self.activeDownloader = nil
+        activeDownloadID = nil
+        if let activeDownloader {
+            self.activeDownloader = nil
+            activeDownloader.cancel()
+        }
         if case .downloading(let manifest, _) = state {
             state = .available(manifest)
         }
@@ -298,7 +323,7 @@ final class TyperetUpdateController {
                 data: ["manual": manual, "error": error.localizedDescription]
             )
             if manual {
-                state = .failed(error.localizedDescription, availableManifest: availableManifest)
+                state = .failed(error.localizedDescription)
             } else if case .checking = state {
                 state = .idle
             }
@@ -365,23 +390,31 @@ final class TyperetUpdateController {
         }
     }
 
-    private func verifyAndOpenInstaller(manifest: TyperetUpdateManifest, stagedPackageURL: URL) {
+    private func verifyAndOpenInstaller(
+        manifest: TyperetUpdateManifest,
+        stagedPackageURL: URL,
+        operationID: UUID
+    ) {
         state = .verifying(manifest)
         Task { [weak self] in
             let verificationResult = await Task.detached(priority: .userInitiated) {
                 Self.verifyDownloadedPackage(at: stagedPackageURL, manifest: manifest)
             }.value
 
-            guard let self else { return }
+            guard let self, self.activeDownloadID == operationID else {
+                try? FileManager.default.removeItem(at: stagedPackageURL)
+                return
+            }
             switch verificationResult {
             case .failure(let error):
+                self.activeDownloadID = nil
                 try? FileManager.default.removeItem(at: stagedPackageURL)
                 TyperetLogger.shared.error(
                     event: "update.verification_failed",
                     component: "updater",
                     data: ["version": manifest.version, "error": error.localizedDescription]
                 )
-                self.state = .failed(error.localizedDescription, availableManifest: manifest)
+                self.state = .failed(error.localizedDescription)
 
             case .success:
                 TyperetLogger.shared.info(
@@ -389,14 +422,29 @@ final class TyperetUpdateController {
                     component: "updater",
                     data: ["version": manifest.version, "build": manifest.build]
                 )
-                let opened = NSWorkspace.shared.open(stagedPackageURL)
-                if opened {
-                    self.state = .installerOpened(manifest, packageURL: stagedPackageURL)
-                } else {
-                    self.state = .failed(
-                        TyperetUpdateError.installerLaunchFailed(stagedPackageURL.lastPathComponent).localizedDescription,
-                        availableManifest: manifest
-                    )
+                let openConfig = NSWorkspace.OpenConfiguration()
+                openConfig.activates = true
+                NSWorkspace.shared.open(
+                    [stagedPackageURL],
+                    withApplicationAt: Self.installerAppURL,
+                    configuration: openConfig
+                ) { [weak self] _, openError in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activeDownloadID == operationID else { return }
+                        self.activeDownloadID = nil
+                        if let openError {
+                            TyperetLogger.shared.error(
+                                event: "update.installer_launch_failed",
+                                component: "updater",
+                                data: ["version": manifest.version, "error": openError.localizedDescription]
+                            )
+                            self.state = .failed(
+                                TyperetUpdateError.installerLaunchFailed(openError.localizedDescription).localizedDescription
+                            )
+                        } else {
+                            self.state = .installerOpened(manifest, packageURL: stagedPackageURL)
+                        }
+                    }
                 }
             }
         }

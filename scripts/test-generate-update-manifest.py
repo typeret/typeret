@@ -101,6 +101,20 @@ class GenerateUpdateManifestTests(unittest.TestCase):
                 "https://github.com/typeret/typeret/releases/tag/v0.2.0",
             )
 
+    def test_verify_spctl_assessment_rejects_unnotarized_and_override(self) -> None:
+        MOD.verify_spctl_assessment_output(
+            "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Notarized Developer ID\norigin=Developer ID Installer: Kazunori Kajihiro (KC79NZSUM4)\n",
+            0,
+        )
+        for bad_output in (
+            "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Unnotarized Developer ID\noverride=security disabled\n",
+            "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Unnotarized Developer ID\n",
+            "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Notarized Developer ID\noverride=security disabled\n",
+            "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Developer ID\n",
+        ):
+            with self.assertRaises(SystemExit, msg=f"expected rejection for {bad_output!r}"):
+                MOD.verify_spctl_assessment_output(bad_output, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

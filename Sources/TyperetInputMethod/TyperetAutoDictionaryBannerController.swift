@@ -33,6 +33,10 @@ final class TyperetAutoDictionaryBannerController {
     private var isTypingActive = false
     private var suggestionsObserver: NSObjectProtocol?
 
+    var isShowing: Bool {
+        currentSuggestion != nil
+    }
+
     private init() {
         suggestionsObserver = NotificationCenter.default.addObserver(
             forName: TyperetAutoDictionaryCoordinator.suggestionsDidChangeNotification,
@@ -75,9 +79,14 @@ final class TyperetAutoDictionaryBannerController {
         }
     }
 
+    func presentIfReady() {
+        presentNextIfReady()
+    }
+
     private func presentNextIfReady() {
         guard currentSuggestion == nil,
               !isTypingActive,
+              !TyperetUpdateBannerController.shared.isShowing,
               !queue.isEmpty
         else {
             return
@@ -256,6 +265,9 @@ final class TyperetAutoDictionaryBannerController {
         }
         guard let panel else {
             presentNextIfReady()
+            if !isShowing {
+                TyperetUpdateBannerController.shared.presentIfReady()
+            }
             return
         }
         NSAnimationContext.runAnimationGroup({ context in
@@ -268,6 +280,9 @@ final class TyperetAutoDictionaryBannerController {
                     self.panel?.orderOut(nil)
                 }
                 self.presentNextIfReady()
+                if !self.isShowing {
+                    TyperetUpdateBannerController.shared.presentIfReady()
+                }
             }
         })
     }

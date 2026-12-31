@@ -28,6 +28,10 @@ final class TyperetUpdateBannerController {
     private var autoDismissTimer: Timer?
     private var isTypingActive = false
 
+    var isShowing: Bool {
+        currentManifest != nil
+    }
+
     private init() {}
 
     func enqueue(_ manifest: TyperetUpdateManifest) {
@@ -46,14 +50,24 @@ final class TyperetUpdateBannerController {
         }
     }
 
-    func dismissIfShowing() {
+    func dismissIfShowing(matching manifest: TyperetUpdateManifest? = nil) {
+        if let manifest {
+            if pendingManifest == manifest {
+                pendingManifest = nil
+            }
+            if currentManifest == manifest {
+                hideCurrentBanner()
+            }
+            return
+        }
         pendingManifest = nil
         hideCurrentBanner()
     }
 
-    private func presentIfReady() {
+    func presentIfReady() {
         guard currentManifest == nil,
               !isTypingActive,
+              !TyperetAutoDictionaryBannerController.shared.isShowing,
               let manifest = pendingManifest
         else {
             return
@@ -208,7 +222,10 @@ final class TyperetUpdateBannerController {
         autoDismissTimer?.invalidate()
         autoDismissTimer = nil
         currentManifest = nil
-        guard let panel else { return }
+        guard let panel else {
+            TyperetAutoDictionaryBannerController.shared.presentIfReady()
+            return
+        }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.16
             panel.animator().alphaValue = 0
@@ -217,6 +234,7 @@ final class TyperetUpdateBannerController {
                 guard let self else { return }
                 if self.currentManifest == nil {
                     self.panel?.orderOut(nil)
+                    TyperetAutoDictionaryBannerController.shared.presentIfReady()
                 }
             }
         })

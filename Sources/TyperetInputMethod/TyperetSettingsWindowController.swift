@@ -1138,9 +1138,7 @@ final class TyperetSettingsWindowController: NSWindowController,
             updater.downloadAndOpenInstaller(for: manifest)
         case .installerOpened(let manifest, let packageURL):
             updater.reopenInstallerOrRedownload(manifest: manifest, packageURL: packageURL)
-        case .failed(_, let manifest?):
-            updater.downloadAndOpenInstaller(for: manifest)
-        case .idle, .upToDate, .unsupportedOS, .failed(_, nil):
+        case .idle, .upToDate, .unsupportedOS, .failed:
             updater.checkForUpdates(manual: true)
         case .checking, .verifying:
             break
@@ -1232,13 +1230,8 @@ final class TyperetSettingsWindowController: NSWindowController,
             updateStatusLabel.stringValue = "v\(manifest.version) は macOS \(manifest.minMacOS) 以降が必要です"
             updateStatusLabel.textColor = .systemOrange
 
-        case .failed(let message, let manifest):
-            if let manifest {
-                updateActionButton.title = "v\(manifest.version) を再試行"
-                updateReleaseNotesButton.isHidden = manifest.releaseNotesURL == nil
-            } else {
-                updateActionButton.title = "アップデートを確認"
-            }
+        case .failed(let message):
+            updateActionButton.title = "アップデートを再確認"
             updateStatusLabel.stringValue = message
             updateStatusLabel.textColor = .systemRed
         }

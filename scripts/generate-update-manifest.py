@@ -164,6 +164,19 @@ def extract_pkg_metadata(pkg_path: Path) -> dict[str, str]:
         return parse_distribution_metadata(distribution_path.read_text(encoding="utf-8"))
 
 
+def verify_spctl_assessment_output(output: str, exit_code: int) -> None:
+    if exit_code != 0:
+        fail(f"Package failed Apple Notarization assessment (spctl exited {exit_code}): {output.strip()}")
+    lines = [line.strip().lower() for line in output.splitlines()]
+    has_accepted = any(line == "accepted" or line.endswith(": accepted") for line in lines)
+    if not has_accepted:
+        fail(f"Package was not accepted by Gatekeeper (spctl): {output.strip()}")
+    if any(line.startswith("override=") for line in lines):
+        fail(f"Gatekeeper security override detected; cannot verify notarization: {output.strip()}")
+    if not any(line == "source=notarized developer id" for line in lines):
+        fail(f"Package is not notarized (missing exact 'source=Notarized Developer ID'): {output.strip()}")
+
+
 def verify_pkg_notarized(pkg_path: Path, expected_team_id: str = EXPECTED_TEAM_ID) -> None:
     sig_proc = subprocess.run(
         ["/usr/sbin/pkgutil", "--check-signature", str(pkg_path)],
@@ -190,8 +203,7 @@ def verify_pkg_notarized(pkg_path: Path, expected_team_id: str = EXPECTED_TEAM_I
         capture_output=True,
     )
     spctl_out = "\n".join(part for part in (spctl_proc.stdout, spctl_proc.stderr) if part)
-    if spctl_proc.returncode != 0 or "accepted" not in spctl_out.lower() or "notarized developer id" not in spctl_out.lower():
-        fail(f"Package failed Apple Notarization assessment (spctl): {spctl_out.strip()}")
+    verify_spctl_assessment_output(spctl_out, spctl_proc.returncode)
 
 
 def compute_sha256_and_size(pkg_path: Path) -> tuple[str, int]:

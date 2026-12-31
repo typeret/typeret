@@ -630,11 +630,19 @@ public enum TyperetUpdaterCore {
         guard exitCode == 0 else {
             return .failure(.notarizationRequired("spctl exited with status \(exitCode)"))
         }
-        let lower = output.lowercased()
-        guard lower.contains("accepted") else {
+        let lines = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let hasAccepted = lines.contains { $0 == "accepted" || $0.hasSuffix(": accepted") }
+        guard hasAccepted else {
             return .failure(.notarizationRequired("Gatekeeper に承認されていません"))
         }
-        guard lower.contains("notarized developer id") else {
+        let hasSecurityOverride = lines.contains { $0.hasPrefix("override=") }
+        guard !hasSecurityOverride else {
+            return .failure(.notarizationRequired("Gatekeeper が無効化されているため公証検証を完了できませんでした"))
+        }
+        let hasExactNotarizedSource = lines.contains { $0 == "source=notarized developer id" }
+        guard hasExactNotarizedSource else {
             return .failure(.notarizationRequired("Apple の公証（Notarized Developer ID）を確認できませんでした"))
         }
         return .success(())

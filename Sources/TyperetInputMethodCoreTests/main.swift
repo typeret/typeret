@@ -4071,6 +4071,18 @@ try run("updater signature, notarization, and Distribution anti-replay verifiers
     } else {
         throw TestFailure(message: "non-notarized spctl output must be rejected")
     }
+    let unnotarizedOverrideSpctl = "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Unnotarized Developer ID\noverride=security disabled\n"
+    if case .failure(.notarizationRequired) = TyperetUpdaterCore.verifySpctlAssessmentOutput(unnotarizedOverrideSpctl, exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "Unnotarized Developer ID / security disabled spctl output must be rejected")
+    }
+    let notarizedWithOverrideSpctl = "TyperetInputMethod-0.2.0.pkg: accepted\nsource=Notarized Developer ID\noverride=security disabled\n"
+    if case .failure(.notarizationRequired) = TyperetUpdaterCore.verifySpctlAssessmentOutput(notarizedWithOverrideSpctl, exitCode: 0) {
+        // expected
+    } else {
+        throw TestFailure(message: "spctl output with override=security disabled must be rejected")
+    }
 
     let validDistribution = """
     <?xml version="1.0" encoding="utf-8"?>
