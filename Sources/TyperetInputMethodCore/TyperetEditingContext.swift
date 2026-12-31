@@ -188,45 +188,25 @@ public struct TyperetEditingContext: Equatable, Sendable {
         return updated.isEmpty ? nil : updated
     }
 
-    public func ftServerJSONObject() -> [String: Any]? {
-        guard !isEmpty else {
-            return nil
-        }
+    public func ftServerJSONObject(includeScreenTerms: Bool = true) -> [String: Any]? {
+        // Only V9 prompt fields may cross the network, including for prewarm.
         var object: [String: Any] = [:]
         if let appName {
             object["app_name"] = appName
         }
-        if let windowTitle = appContext.windowTitle {
-            object["window_title"] = windowTitle
-        }
-        if let focusedRole = appContext.focusedRole {
-            object["focused_role"] = focusedRole
-        }
-        if let focusedSubrole = appContext.focusedSubrole {
-            object["focused_subrole"] = focusedSubrole
-        }
-        if let placeholder = appContext.placeholder {
-            object["placeholder"] = placeholder
-        }
-        if let description = appContext.description {
-            object["description"] = description
-        }
-        if let document = appContext.document {
-            object["document"] = document
+        if let title = appContext.windowTitle {
+            let prefix = String(title.unicodeScalars.prefix(80))
+            if prefix != appName { object["window_title"] = prefix }
         }
         if !before.isEmpty {
-            object["before"] = before
-            object["before_truncated"] = beforeTruncated
-        }
-        if !selected.isEmpty {
-            object["selected"] = selected
-            object["selected_truncated"] = selectedTruncated
+            object["before"] = String(before.unicodeScalars.suffix(Self.defaultBeforeLimit))
+            object["before_truncated"] = beforeTruncated || before.unicodeScalars.count > Self.defaultBeforeLimit
         }
         if !after.isEmpty {
-            object["after"] = after
-            object["after_truncated"] = afterTruncated
+            object["after"] = String(after.unicodeScalars.prefix(Self.defaultAfterLimit))
+            object["after_truncated"] = afterTruncated || after.unicodeScalars.count > Self.defaultAfterLimit
         }
-        if !screenTerms.isEmpty {
+        if includeScreenTerms && !screenTerms.isEmpty {
             object["screen_terms"] = screenTerms
         }
         return object.isEmpty ? nil : object

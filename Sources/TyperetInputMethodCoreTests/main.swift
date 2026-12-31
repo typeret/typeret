@@ -495,24 +495,39 @@ try run("editing context fallback finds the longest readable substring") {
     )
 }
 
-try run("editing context JSON includes app metadata and cursor context") {
+try run("only V9 context fields reach convert, prewarm and the prewarm fingerprint") {
     let context = TyperetEditingContext(
         appName: "Zed",
         appContext: TyperetAppContext(
             windowTitle: "main.swift",
             focusedRole: "AXTextArea",
-            placeholder: "Type here"
+            focusedSubrole: "AXText",
+            placeholder: "Type here",
+            description: "local description",
+            document: "https://example.invalid/?code=secret"
         ),
         hasCursorContext: true,
         before: "前の文",
+        selected: "local selection",
         after: "後の文",
         beforeTruncated: true
     )
     let object = try require(context.ftServerJSONObject(), "editing context JSON")
     try expect(object["app_name"] as? String == "Zed", "app_name mismatch")
     try expect(object["window_title"] as? String == "main.swift", "window_title mismatch")
-    try expect(object["focused_role"] as? String == "AXTextArea", "focused_role mismatch")
-    try expect(object["placeholder"] as? String == "Type here", "placeholder mismatch")
+    let keys: Set<String> = ["app_name", "window_title", "before", "before_truncated", "after", "after_truncated"]
+    try expect(Set(object.keys) == keys, "local AX fields or selection escaped into the cloud context")
+    let client = TyperetFTClient(configuration: TyperetFTConfiguration())
+    for request in [
+        try client.makeURLRequest(rawInput: "test", editingContext: context),
+        try client.makePrewarmURLRequest(editingContext: context)
+    ] {
+        let body = try JSONSerialization.jsonObject(with: try require(request.httpBody, "body")) as? [String: Any]
+        try expectJSONEqual(try require(body?["editing_context"], "missing context"), object, "wire context mismatch")
+    }
+    let local = TyperetEditingContext(appContext: TyperetAppContext(document: "local"), selected: "local")
+    try expect(local.ftServerJSONObject() == nil, "local-only fields should not trigger a context payload")
+    try expect(TyperetPrewarmCoordinator.contextFingerprint(for: local) == nil, "local fingerprint")
     try expect(object["before"] as? String == "前の文", "before mismatch")
     try expect(object["before_truncated"] as? Bool == true, "before_truncated mismatch")
     try expect(object["after"] as? String == "後の文", "after mismatch")
@@ -520,7 +535,36 @@ try run("editing context JSON includes app metadata and cursor context") {
 
 }
 
-try run("editing context omits whitespace-only or empty context") {
+try run("request settings suppress cached context and screen terms on both paths") {
+    let cached = TyperetEditingContext(appName: "Editor", screenTerms: ["PrivateTerm"])
+    for enabled in [true, false] {
+        let client = TyperetFTClient(configuration: TyperetFTConfiguration(contextEnabled: enabled))
+        for request in [
+            try client.makeURLRequest(rawInput: "test", editingContext: cached),
+            try client.makePrewarmURLRequest(editingContext: cached)
+        ] {
+            let body = try JSONSerialization.jsonObject(with: try require(request.httpBody, "body")) as? [String: Any]
+            let context = body?["editing_context"] as? [String: Any]
+            try expect((context != nil) == enabled, "context must honor current settings")
+            try expect(context?["screen_terms"] == nil, "disabled screen terms must stay local")
+        }
+    }
+}
+
+try run("wire context follows the gateway's 80-scalar limits") {
+    let text = String(repeating: "あ", count: 80)
+    let context = TyperetEditingContext(
+        appContext: TyperetAppContext(windowTitle: text + "extra"),
+        before: "extra" + text, after: text + "extra"
+    )
+    let obj = try require(context.ftServerJSONObject(), "missing bounded context")
+    for key in ["before", "after", "window_title"] {
+        try expect(obj[key] as? String == text, "unexpected value for \(key)")
+    }
+    try expect(obj["before_truncated"] as? Bool == true && obj["after_truncated"] as? Bool == true, "flags")
+}
+
+try run("editing context preserves whitespace and omits empty context") {
     let context = TyperetEditingContext(appName: "App", hasCursorContext: true, before: "   ", after: "\n")
     let object = try require(context.ftServerJSONObject(), "context with app name should still exist")
     try expect(object["before"] as? String == "   ", "before whitespace should be preserved if present")
@@ -1114,6 +1158,53 @@ try run("user dictionary persists with 0600 permissions, reloads on mtime change
     try expect(!importDict.entries.contains(where: { $0.id == e2.id }), "removed entry must be gone")
 }
 
+private func cloudSurfaces(_ raw: String, _ entries: [TyperetUserDictionaryEntry]) throws -> [String] {
+    let client = TyperetFTClient(configuration: TyperetFTConfiguration())
+    let request = try client.makeURLRequest(rawInput: raw, userDictionary: entries)
+    let body = try JSONSerialization.jsonObject(with: try require(request.httpBody, "body")) as? [String: Any]
+    guard let payload = body?["user_dictionary"] else { return [] }
+    let rows = try require(payload as? [[String: String]], "invalid dictionary payload")
+    try expect(!rows.isEmpty, "omit the key when nothing matches")
+    return rows.compactMap { $0["surface"] }
+}
+
+try run("cloud dictionary follows gateway nasal, particle, code and English boundaries") {
+    let cases: [(String, String, Bool)] = [
+        ("rennai", "れんあい", true), ("rennai", "れんない", false),
+        ("tenninn", "てんいん", true), ("shinnyuu", "しんゆう", true),
+        ("akichan", "あき", true), ("koushinnshita", "こうし", false),
+        ("koushou", "こうし", false), ("saizikkouzi", "こうじ", false),
+        ("akizora", "あき", false), ("a", "あ", true), ("ai", "あ", false),
+        ("Pythonnikaku", "python", true), ("jsonnokey", "json", true),
+        ("emacsde", "mac", false), ("macno", "mac", true), ("kidoumachi", "mac", false),
+        ("javascript", "java", false), ("kaigi", "ai", false), ("gitde", "git", true),
+        ("en", "en", true), ("ennpitsu", "en", false), ("cat", "a", false),
+        ("githubdekajihiro", "かじひろ", true), ("githubdekaku", "でか", false),
+        ("kajihiro.swift", "かじひろ", false), ("https://host/kajihiro", "かじひろ", false),
+        ("https://host/dekajihiro", "かじひろ", true), ("kajihiroX", "かじひろ", false),
+        ("kajihiroAPI", "かじひろ", true), ("C++de", "c++", true)
+    ]
+    for (raw, reading, expected) in cases {
+        let result = try cloudSurfaces(raw, [.init(reading: reading, surface: "word")])
+        try expect(result == (expected ? ["word"] : []), "unexpected cloud match for \(raw) / \(reading)")
+    }
+}
+
+try run("cloud dictionary keeps long readings first, stable groups and token-budget alternatives") {
+    var entries: [TyperetUserDictionaryEntry] = [
+        .init(reading: "git", surface: "Git"),
+        .init(reading: "mac", surface: "Mac"),
+        .init(reading: "git", surface: "GIT"),
+        .init(reading: "git", surface: "Git"),
+        .init(reading: "python", surface: "Python")
+    ]
+    let ordered = try cloudSurfaces("git Mac python", entries)
+    try expect(ordered == ["Python", "Git", "GIT", "Mac"], "unexpected priority or duplicate")
+    entries = (0..<300).map { .init(reading: "git", surface: "word\($0)") }
+    let result = try cloudSurfaces("git", entries)
+    try expect(result.count == TyperetFTClient.maxDictionaryPayloadEntries, "entry limit")
+}
+
 try await runAsync("typeret FT client includes enabled user_dictionary in convert") {
     let entries = [
         try TyperetUserDictionary.makeEntry(reading: "たいぷれっと", surface: "typeret", enabled: true),
@@ -1138,7 +1229,7 @@ try await runAsync("typeret FT client includes enabled user_dictionary in conver
         "convert body must be JSON object"
     )
     let convertDict = try require(convertBody["user_dictionary"] as? [[String: Any]], "convert user_dictionary missing")
-    try expect(convertDict.count == 2, "disabled entry must be omitted from convert payload")
+    try expect(convertDict.count == 1, "disabled and unrelated entries must be omitted")
     try expect(convertDict[0]["reading"] as? String == "たいぷれっと", "convert reading mismatch")
     try expect(convertDict[0]["surface"] as? String == "typeret", "convert surface mismatch")
     try expect(convertDict[0]["id"] == nil, "UUID should not be sent in API payload")
@@ -1190,7 +1281,7 @@ try await runAsync("typeret FT client includes enabled user_dictionary in conver
         "large body must be JSON object"
     )
     let largeDict = try require(largeBody["user_dictionary"] as? [[String: Any]], "large user_dictionary missing")
-    try expect(largeDict.count <= TyperetFTClient.maxDictionaryPayloadEntries, "user_dictionary must respect max entry cap")
+    try expect(largeDict.count == 1, "unmatched entries must never fill spare payload space")
     try expect(largeDict.first?["reading"] as? String == "たいぷれっと", "tail matching entry must be prioritized first")
 }
 
@@ -2793,7 +2884,7 @@ try run("editing context preserves screenTerms across forChunk, JSON, and prewar
     let fp2 = TyperetPrewarmCoordinator.contextFingerprint(for: base.withScreenTerms(["SGLang", "MoltenVK"]))
     try expect(fp1 != fp2, "prewarm fingerprint must change when screenTerms change")
 
-    let client = TyperetFTClient(configuration: TyperetFTConfiguration())
+    let client = TyperetFTClient(configuration: TyperetFTConfiguration(screenTermsEnabled: true))
     let prewarmReq = try client.makePrewarmURLRequest(editingContext: base)
     let prewarmBody = try require(
         try JSONSerialization.jsonObject(with: try require(prewarmReq.httpBody, "prewarm body")) as? [String: Any],
@@ -3223,7 +3314,7 @@ try run("user dictionary payload strictly respects 20,000 serialized JSON byte c
     for idx in 0..<256 {
         entries.append(
             TyperetUserDictionaryEntry(
-                reading: "url\(idx)",
+                reading: "url0",
                 surface: "https://example.com/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/\(idx)"
             )
         )
@@ -3235,6 +3326,7 @@ try run("user dictionary payload strictly respects 20,000 serialized JSON byte c
         "body must be JSON object"
     )
     let dictArray = try require(obj["user_dictionary"] as? [[String: Any]], "user_dictionary must exist")
+    try expect(dictArray.count > 1 && dictArray.count < entries.count, "byte budget must actually bind")
     let serializedDict = try JSONSerialization.data(withJSONObject: dictArray, options: [])
     try expect(
         serializedDict.count <= TyperetFTClient.maxDictionaryPayloadBytes,

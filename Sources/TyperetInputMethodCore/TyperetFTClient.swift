@@ -273,6 +273,12 @@ public struct TyperetFTClient: Sendable {
         request.setValue(Self.sessionID, forHTTPHeaderField: "X-Typeret-Session")
     }
 
+    private func cloudContext(_ context: TyperetEditingContext?) -> [String: Any]? {
+        // A prewarmed composition can outlive the settings used to collect it.
+        guard configuration.contextEnabled else { return nil }
+        return context?.ftServerJSONObject(includeScreenTerms: configuration.screenTermsEnabled)
+    }
+
     public func makeURLRequest(
         rawInput: String,
         editingContext: TyperetEditingContext? = nil,
@@ -284,7 +290,7 @@ public struct TyperetFTClient: Sendable {
         request.timeoutInterval = 15
         applyTransportHeaders(to: &request)
         var body: [String: Any] = ["raw_input": rawInput]
-        if let contextObject = editingContext?.ftServerJSONObject() {
+        if let contextObject = cloudContext(editingContext) {
             body["editing_context"] = contextObject
         }
         if let dictPayload = Self.userDictionaryPayload(from: userDictionary, forRawInput: rawInput) {
@@ -304,7 +310,7 @@ public struct TyperetFTClient: Sendable {
         request.timeoutInterval = 3
         applyTransportHeaders(to: &request)
         var body: [String: Any] = [:]
-        if let contextObject = editingContext?.ftServerJSONObject() {
+        if let contextObject = cloudContext(editingContext) {
             body["editing_context"] = contextObject
         }
         if force {
@@ -317,56 +323,16 @@ public struct TyperetFTClient: Sendable {
     public static let maxDictionaryPayloadEntries = 256
     public static let maxDictionaryPayloadBytes = 20_000
 
-    private static func katakanaToHiragana(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        scalars.reserveCapacity(text.unicodeScalars.count)
-        for scalar in text.unicodeScalars {
-            if (0x30A1...0x30F6).contains(scalar.value),
-               let mapped = Unicode.Scalar(scalar.value - 0x60) {
-                scalars.append(mapped)
-            } else {
-                scalars.append(scalar)
-            }
-        }
-        return String(scalars)
-    }
-
     private static func userDictionaryPayload(
         from entries: [TyperetUserDictionaryEntry],
         forRawInput rawInput: String
     ) -> [[String: Any]]? {
-        guard !rawInput.isEmpty else {
-            return nil
-        }
-        let enabled = entries.filter(\.enabled)
-        guard !enabled.isEmpty else {
-            return nil
-        }
-        let lowerRaw = rawInput.lowercased()
-        let hiraRaw = katakanaToHiragana(TyperetRomajiKana.romajiToHiragana(rawInput))
-        var matched: [TyperetUserDictionaryEntry] = []
-        var unmatched: [TyperetUserDictionaryEntry] = []
-        matched.reserveCapacity(min(enabled.count, 16))
-        unmatched.reserveCapacity(min(enabled.count, Self.maxDictionaryPayloadEntries))
-        for entry in enabled {
-            if lowerRaw.contains(entry.reading) || hiraRaw.contains(entry.reading) {
-                matched.append(entry)
-            } else {
-                unmatched.append(entry)
-            }
-        }
-        // Prioritize longer matched readings first (matching gateway search_dictionary priority),
-        // then fill remaining budget with unmatched entries for edge-case romaji fallback.
-        matched.sort { lhs, rhs in
-            if lhs.reading.count != rhs.reading.count {
-                return lhs.reading.count > rhs.reading.count
-            }
-            return false
-        }
+        let matched = TyperetCloudDictionary.matches(entries, rawInput: rawInput)
+        guard !matched.isEmpty else { return nil }
         var payload: [[String: Any]] = []
-        payload.reserveCapacity(min(enabled.count, Self.maxDictionaryPayloadEntries))
+        payload.reserveCapacity(min(matched.count, Self.maxDictionaryPayloadEntries))
         var serializedBytes = 2 // "[]"
-        for entry in matched + unmatched {
+        for entry in matched {
             if payload.count >= Self.maxDictionaryPayloadEntries {
                 break
             }
