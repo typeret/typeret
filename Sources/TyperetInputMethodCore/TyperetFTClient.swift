@@ -26,7 +26,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
     public var contextEnabled: Bool
     public var screenTermsEnabled: Bool
     public var screenTermsDebugLog: Bool
-    public var prewarmEnabled: Bool
     public var autoChunkEnabled: Bool
     public var autoDictionaryEnabled: Bool
     public var autoUpdateCheckEnabled: Bool
@@ -35,7 +34,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         contextEnabled: Bool = true,
         screenTermsEnabled: Bool = false,
         screenTermsDebugLog: Bool = false,
-        prewarmEnabled: Bool = true,
         autoChunkEnabled: Bool = true,
         autoDictionaryEnabled: Bool = true,
         autoUpdateCheckEnabled: Bool = true
@@ -43,7 +41,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         self.contextEnabled = contextEnabled
         self.screenTermsEnabled = screenTermsEnabled
         self.screenTermsDebugLog = screenTermsDebugLog
-        self.prewarmEnabled = prewarmEnabled
         self.autoChunkEnabled = autoChunkEnabled
         self.autoDictionaryEnabled = autoDictionaryEnabled
         self.autoUpdateCheckEnabled = autoUpdateCheckEnabled
@@ -75,8 +72,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
         let screenTerms = object["screen_terms"] as? [String: Any]
         let screenTermsEnabled = (screenTerms?["enabled"] as? Bool) ?? false
         let screenTermsDebugLog = (screenTerms?["debug_log"] as? Bool) ?? false
-        let prewarm = object["prewarm"] as? [String: Any]
-        let prewarmEnabled = (prewarm?["enabled"] as? Bool) ?? true
         let autoChunk = object["auto_chunk"] as? [String: Any]
         let autoChunkEnabled = (autoChunk?["enabled"] as? Bool) ?? true
         let autoDictionary = object["auto_dictionary"] as? [String: Any]
@@ -87,7 +82,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
             contextEnabled: contextEnabled,
             screenTermsEnabled: screenTermsEnabled,
             screenTermsDebugLog: screenTermsDebugLog,
-            prewarmEnabled: prewarmEnabled,
             autoChunkEnabled: autoChunkEnabled,
             autoDictionaryEnabled: autoDictionaryEnabled,
             autoUpdateCheckEnabled: autoUpdateCheckEnabled
@@ -108,7 +102,6 @@ public struct TyperetFTConfiguration: Equatable, Sendable {
                 "enabled": screenTermsEnabled,
                 "debug_log": screenTermsDebugLog
             ],
-            "prewarm": ["enabled": prewarmEnabled],
             "auto_chunk": ["enabled": autoChunkEnabled],
             "auto_dictionary": ["enabled": autoDictionaryEnabled],
             "auto_update": ["enabled": autoUpdateCheckEnabled]

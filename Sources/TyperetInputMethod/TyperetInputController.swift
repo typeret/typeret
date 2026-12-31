@@ -2100,7 +2100,6 @@ final class TyperetInputController: IMKInputController {
         guard !session.isSelectingCandidate,
               let slowClient,
               !session.isDirectConverting,
-              slowClient.configuration.prewarmEnabled,
               let compositionID = activeCompositionID
         else {
             return

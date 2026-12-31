@@ -182,7 +182,6 @@ final class TyperetSettingsWindowController: NSWindowController,
     private enum FAQTopic: String {
         case context = "setting-context"
         case screenTerms = "setting-screen-terms"
-        case prewarm = "setting-prewarm"
         case autoChunk = "setting-auto-chunk"
         case autoDictionary = "setting-auto-dictionary"
         case userDictionary = "user-dictionary"
@@ -219,8 +218,7 @@ final class TyperetSettingsWindowController: NSWindowController,
         action: nil
     )
     private let screenTermsDebugLogStack = NSStackView()
-    private let prewarmCheckbox = NSButton(checkboxWithTitle: "コンテキスト先読み (Prewarm)", target: nil, action: nil)
-    private let autoChunkCheckbox = NSButton(checkboxWithTitle: "長文を自動分割変換（境界判定のみローカル）", target: nil, action: nil)
+    private let autoChunkCheckbox = NSButton(checkboxWithTitle: "長文を自動分割変換", target: nil, action: nil)
     private let autoDictionaryCheckbox = NSButton(checkboxWithTitle: "未知の英字固有語を検出して辞書登録を提案", target: nil, action: nil)
     private let autoUpdateCheckCheckbox = NSButton(checkboxWithTitle: "アップデートを自動で確認", target: nil, action: nil)
     private let updateVersionLabel = NSTextField(labelWithString: "")
@@ -480,15 +478,6 @@ final class TyperetSettingsWindowController: NSWindowController,
         screenTermsGroup.alignment = .leading
         screenTermsGroup.spacing = 4
 
-        let prewarmTooltip = "入力開始時に文脈だけを先に送ってサーバー側を準備し、Enter 後の待ち時間を短縮します（入力文字列や辞書は送りません）"
-        prewarmCheckbox.toolTip = prewarmTooltip
-        let prewarmRow = makeHelpRow(
-            control: prewarmCheckbox,
-            topic: .prewarm,
-            tooltip: prewarmTooltip,
-            accessibilityTitle: "コンテキスト先読み"
-        )
-
         let autoChunkTooltip = "長い入力の切れ目を端末内のモデルで判定し、前半を Enter 前に自動でクラウド変換・確定します"
         autoChunkCheckbox.toolTip = autoChunkTooltip
         let autoChunkRow = makeHelpRow(
@@ -613,7 +602,6 @@ final class TyperetSettingsWindowController: NSWindowController,
         let rootStack = NSStackView(views: [
             contextRow,
             screenTermsGroup,
-            prewarmRow,
             autoChunkRow,
             autoDictionaryRow,
             updateGroup,
@@ -1119,7 +1107,6 @@ final class TyperetSettingsWindowController: NSWindowController,
         contextCheckbox.state = configuration.contextEnabled ? .on : .off
         screenTermsCheckbox.state = configuration.screenTermsEnabled ? .on : .off
         screenTermsDebugLogCheckbox.state = configuration.screenTermsDebugLog ? .on : .off
-        prewarmCheckbox.state = configuration.prewarmEnabled ? .on : .off
         autoChunkCheckbox.state = configuration.autoChunkEnabled ? .on : .off
         autoDictionaryCheckbox.state = configuration.autoDictionaryEnabled ? .on : .off
         autoUpdateCheckCheckbox.state = configuration.autoUpdateCheckEnabled ? .on : .off
@@ -1244,7 +1231,6 @@ final class TyperetSettingsWindowController: NSWindowController,
                 contextEnabled: contextCheckbox.state == .on,
                 screenTermsEnabled: screenTermsCheckbox.state == .on,
                 screenTermsDebugLog: TyperetLogger.persistsLogsToDisk && screenTermsDebugLogCheckbox.state == .on,
-                prewarmEnabled: prewarmCheckbox.state == .on,
                 autoChunkEnabled: autoChunkCheckbox.state == .on,
                 autoDictionaryEnabled: autoDictionaryCheckbox.state == .on,
                 autoUpdateCheckEnabled: autoUpdateCheckCheckbox.state == .on

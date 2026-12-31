@@ -733,25 +733,7 @@ try await runAsync("typeret FT client converts over URLSession") {
     TestURLProtocol.setHandler(nil)
 }
 
-try run("typeret FT configuration persists prewarmEnabled setting") {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("typeret-prewarm-config-test-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let configURL = directory.appendingPathComponent("config.json")
-
-    let defaultConfig = TyperetFTConfiguration()
-    try expect(defaultConfig.prewarmEnabled, "prewarm should default to enabled")
-
-    let disabled = TyperetFTConfiguration(
-        contextEnabled: true,
-        prewarmEnabled: false
-    )
-    try disabled.save(configURL: configURL)
-    let loaded = try TyperetFTConfiguration.load(configURL: configURL)
-    try expect(loaded == disabled, "prewarmEnabled should round-trip")
-}
-
-try run("typeret FT configuration ignores legacy local keys and saves cloud-only schema") {
+try run("typeret FT configuration ignores legacy local and prewarm keys and saves cloud-only schema") {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("typeret-cloud-config-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -774,7 +756,6 @@ try run("typeret FT configuration ignores legacy local keys and saves cloud-only
     let loaded = try TyperetFTConfiguration.load(configURL: configURL)
     try expect(loaded.effectiveBaseURL == TyperetFTConfiguration.cloudBaseURL, "effectiveBaseURL must always be cloud")
     try expect(!loaded.contextEnabled, "contextEnabled should load from config.json")
-    try expect(!loaded.prewarmEnabled, "prewarmEnabled should load from config.json")
     try expect(loaded.autoChunkEnabled, "autoChunkEnabled should load from config.json")
     try expect(!loaded.autoDictionaryEnabled, "autoDictionaryEnabled should load from config.json")
 
@@ -785,6 +766,7 @@ try run("typeret FT configuration ignores legacy local keys and saves cloud-only
     )
     try expect(savedObject["mode"] == nil, "saved config must not contain mode")
     try expect(savedObject["local_mlx"] == nil, "saved config must not contain local_mlx")
+    try expect(savedObject["prewarm"] == nil, "saved config must not contain prewarm")
 }
 
 try await runAsync("typeret FT client prewarm handles 200, 204, 404, and 500") {
