@@ -641,7 +641,6 @@ private final class TyperetPackageDownloader: NSObject, URLSessionDownloadDelega
     private let onProgress: (Double?) -> Void
     private let onCompletion: (Result<URL, TyperetUpdateError>) -> Void
     private var session: URLSession?
-    private var downloadTask: URLSessionDownloadTask?
     private let lock = NSLock()
     private var isFinished = false
     private var blockedRedirectURL: String?
@@ -667,13 +666,13 @@ private final class TyperetPackageDownloader: NSObject, URLSessionDownloadDelega
     func start() {
         var request = URLRequest(url: manifest.downloadURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let task = session?.downloadTask(with: request)
-        downloadTask = task
-        task?.resume()
+        lock.lock()
+        let activeSession = isFinished ? nil : session
+        lock.unlock()
+        activeSession?.downloadTask(with: request).resume()
     }
 
     func cancel() {
-        downloadTask?.cancel()
         finish(with: .failure(.downloadFailed("cancelled")))
     }
 
@@ -686,7 +685,6 @@ private final class TyperetPackageDownloader: NSObject, URLSessionDownloadDelega
         isFinished = true
         let currentSession = session
         session = nil
-        downloadTask = nil
         lock.unlock()
 
         currentSession?.invalidateAndCancel()
